@@ -1,0 +1,199 @@
+"""
+EchoValley API - Main application entry point
+"""
+import json
+import time
+import logging
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.core.config import settings
+from app.core.database import SessionLocal
+from app.api.v1.api import api_router
+from app.db.init_db import init_db
+
+# 配置日志
+logger = logging.getLogger(__name__)
+logging.basicConfig(
+    level=logging.DEBUG if settings.DEBUG else logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version=settings.APP_VERSION,
+    description="Backend API for EchoValley admin platform",
+    docs_url="/docs",
+    redoc_url="/redoc",
+)
+
+
+class DebugLoggingMiddleware(BaseHTTPMiddleware):
+    """Middleware to log request and response details for debugging"""
+    
+    async def dispatch(self, request: Request, call_next):
+        # 记录请求开始时间
+        start_time = time.time()
+        
+        # 读取请求体（如果需要记录）
+        body = await request.body()
+        
+        # 记录请求信息
+        logger.debug("=" * 80)
+        logger.debug(f"[REQUEST] {request.method} {request.url.path}")
+        logger.debug(f"[REQUEST] Query params: {dict(request.query_params)}")
+        logger.debug(f"[REQUEST] Headers: {dict(request.headers)}")
+        
+        # 记录请求体（如果是JSON）
+        if body:
+            try:
+                body_json = json.loads(body.decode('utf-8'))
+                logger.debug(f"[REQUEST] Body: {json.dumps(body_json, ensure_ascii=False, indent=2)}")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                logger.debug(f"[REQUEST] Body: <binary or non-json data, length={len(body)}>")
+        
+        # 重新创建请求对象（因为body已经被读取）
+        async def receive():
+            return {"type": "http.request", "body": body}
+        
+        request._receive = receive
+        
+        # 处理请求
+        try:
+            response = await call_next(request)
+        except Exception as e:
+            logger.error(f"[ERROR] Request failed: {str(e)}", exc_info=True)
+            raise
+        
+        # 计算处理时间
+        process_time = time.time() - start_time
+        
+        # 读取响应体
+        response_body = b""
+        async for chunk in response.body_iterator:
+            response_body += chunk
+        
+        # 记录响应信息
+        logger.debug(f"[RESPONSE] Status: {response.status_code}")
+        logger.debug(f"[RESPONSE] Headers: {dict(response.headers)}")
+        
+        # 记录响应体（如果是JSON）
+        if response_body:
+            try:
+                response_json = json.loads(response_body.decode('utf-8'))
+                logger.debug(f"[RESPONSE] Body: {json.dumps(response_json, ensure_ascii=False, indent=2)}")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                logger.debug(f"[RESPONSE] Body: <binary or non-json data, length={len(response_body)}>")
+        
+        logger.debug(f"[RESPONSE] Process time: {process_time:.3f}s")
+        logger.debug("=" * 80)
+        
+        # 重新创建响应对象
+        return Response(
+            content=response_body,
+            status_code=response.status_code,
+            headers=dict(response.headers),
+            media_type=response.media_type
+        )
+
+
+# 添加debug日志中间件
+if settings.DEBUG:
+    app.add_middleware(DebugLoggingMiddleware)
+
+# CORS middleware
+if settings.CORS_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+else:
+    # Default CORS for development
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+# Include routers
+app.include_router(api_router, prefix="/api/v1")
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Initialize database on startup"""
+    print("=" * 60)
+    print("Starting database initialization...")
+    print(f"Database URL: {settings.DATABASE_URL}")
+    
+    # Check database type
+    db_url_lower = settings.DATABASE_URL.lower()
+    if "sqlite" in db_url_lower:
+        print("=" * 60)
+        print("ERROR: SQLite database detected!")
+        print("Mock data initialization requires MySQL.")
+        print("Please update config.yaml:")
+        print("  database:")
+        print("    url: mysql+pymysql://root:password@localhost:3306/echovalley?charset=utf8mb4")
+        print("=" * 60)
+        return
+    
+    if "mysql" in db_url_lower or "mariadb" in db_url_lower:
+        print("✓ MySQL database detected")
+    else:
+        print(f"⚠ Warning: Unknown database type in URL")
+    
+    print("=" * 60)
+    
+    db = SessionLocal()
+    try:
+        init_db(db)
+        print("=" * 60)
+        print("Database initialization completed successfully!")
+        print("=" * 60)
+    except Exception as e:
+        print("=" * 60)
+        print(f"ERROR: Database initialization failed: {e}")
+        print("=" * 60)
+        import traceback
+        traceback.print_exc()
+        # Don't raise - allow app to start even if init fails
+        # This is useful for production where tables might already exist
+    finally:
+        db.close()
+
+
+@app.get("/")
+async def root():
+    """Root endpoint"""
+    return {
+        "message": "Welcome to EchoValley API",
+        "version": settings.APP_VERSION,
+        "docs": "/docs",
+    }
+
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint"""
+    return {"status": "healthy"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=settings.DEBUG,
+    )
+
+
+

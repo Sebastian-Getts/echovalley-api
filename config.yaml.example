@@ -1,0 +1,63 @@
+# EchoValley API 配置文件
+# 使用说明：复制此文件为 config.yaml 并修改配置
+# cp config.yaml.example config.yaml
+
+# 应用基础配置
+app:
+  name: "EchoValley API"
+  version: "0.1.0"
+  debug: true
+  secret_key: "dev-secret-key-change-in-production"
+  environment: "development"  # development, production, testing
+  init_mock_data: true
+
+# 数据库配置
+# 格式: mysql+pymysql://user:password@host:port/database
+database:
+  url: "mysql+pymysql://root:password@localhost:3306/echovalley?charset=utf8mb4"
+
+# JWT 配置
+jwt:
+  secret_key: "dev-jwt-secret-key-change-in-production"
+  algorithm: "HS256"
+  access_token_expire_minutes: 30
+
+# CORS 配置（生产环境应限制为实际域名）
+cors:
+  origins:
+    - "http://localhost:3000"
+    - "http://localhost:8080"
+  # 留空则允许所有来源
+  # origins: []
+
+# 管理员默认账号（用于初始化）
+admin:
+  username: "admin"
+  password: "admin123"
+
+# 阿里云 TTS 语音合成
+# 参考：https://help.aliyun.com/zh/isi/getting-started/start-here
+# voice: 题目内容音色；voice_preface: 题型旁白音色（管理端「旁白语音」页签合成时使用）
+aliyun_tts:
+  url: "wss://nls-gateway-cn-shanghai.aliyuncs.com/ws/v1"
+  appkey: ""  # 控制台创建项目得到的 Appkey
+  access_key_id: ""  # 阿里云 AccessKey ID（与 Appkey 同账号）
+  access_key_secret: ""  # 阿里云 AccessKey Secret
+  region_id: "cn-shanghai"
+  voice: "Abby"
+  voice_preface: "Abby"
+  format: "wav"  # pcm, wav, mp3
+  sample_rate: 16000
+  speech_rate: 0  # -500~500，0 为正常
+  pitch_rate: 0   # -500~500，0 为正常
+  volume: 50      # 0~100
+  ssl_verify: true
+
+# MinIO 对象存储
+minio:
+  endpoint: "localhost:9000"
+  access_key: "admin"
+  secret_key: "12345678"
+  secure: false
+  bucket_name: "echovalley"
+  region: "us-east-1"

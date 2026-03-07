@@ -1,0 +1,280 @@
+"""
+Question Type management endpoints
+"""
+import json
+import traceback
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.response import ApiResponse
+from app.core.security import get_current_user
+from app.models.question_type import QuestionType
+from app.services.storage_service import StorageService
+from app.services.tts_service import TTSService
+from pydantic import BaseModel
+from datetime import datetime
+
+
+class QuestionTypeBase(BaseModel):
+    """Base question type schema"""
+    type_code: str
+    type_name: str
+    score: int = 0
+    section_counts: int = 0
+    preface_text: str = ""
+
+
+class QuestionTypeCreate(QuestionTypeBase):
+    """Schema for creating a question type"""
+    pass
+
+
+class QuestionTypeUpdate(BaseModel):
+    """Schema for updating a question type"""
+    type_name: Optional[str] = None
+    score: Optional[int] = None
+    section_counts: Optional[int] = None
+    preface_text: Optional[str] = None
+
+
+class QuestionTypeResponse(QuestionTypeBase):
+    """Schema for question type response"""
+    id: int
+    created_at: datetime
+    updated_at: datetime = None
+
+    class Config:
+        from_attributes = True
+
+
+class PrefaceItemSchema(BaseModel):
+    """Single preface item (content + audio_url) for one narration segment"""
+    index: int
+    content: str
+    audio_url: str = ""
+
+
+class QuestionTypePrefaceSchema(BaseModel):
+    """Question type with parsed preface items for 旁白语音 tab"""
+    id: int
+    type_code: str
+    type_name: str
+    items: List[PrefaceItemSchema]
+
+
+def _content_from_item(item: Dict[str, Any]) -> str:
+    """Extract narration text from preface item (title_description / title_content / audio_content)."""
+    return (
+        item.get("title_description")
+        or item.get("title_content")
+        or item.get("audio_content")
+        or ""
+    )
+
+
+def _parse_preface_items(preface_text: Optional[str]) -> List[Dict[str, Any]]:
+    """Parse preface_text JSON into list of items. Each item has content key normalized to 'content' for display."""
+    if not preface_text or not preface_text.strip():
+        return []
+    try:
+        raw = json.loads(preface_text)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    items = []
+    for i, node in enumerate(raw):
+        if not isinstance(node, dict):
+            continue
+        content = _content_from_item(node)
+        audio_url = node.get("audio_url") or ""
+        items.append({"index": i, "content": content, "audio_url": audio_url})
+    return items
+
+
+router = APIRouter()
+
+
+@router.get("/preface-items", response_model=ApiResponse[List[QuestionTypePrefaceSchema]])
+async def list_preface_items(
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List all question types with parsed preface_text items (content + audio_url) for 旁白语音 tab."""
+    question_types = db.query(QuestionType).order_by(QuestionType.id).all()
+    result = []
+    for qt in question_types:
+        items_data = _parse_preface_items(qt.preface_text)
+        items = [
+            PrefaceItemSchema(index=it["index"], content=it["content"], audio_url=it["audio_url"])
+            for it in items_data
+        ]
+        result.append(
+            QuestionTypePrefaceSchema(
+                id=qt.id,
+                type_code=qt.type_code or "",
+                type_name=qt.type_name or "",
+                items=items,
+            )
+        )
+    return ApiResponse(code=200, message="ok", data=result)
+
+
+@router.post(
+    "/{question_type_id}/preface-items/{item_index}/synthesize",
+    response_model=ApiResponse[Dict[str, str]],
+)
+async def synthesize_preface_item(
+    question_type_id: int,
+    item_index: int,
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Synthesize one preface narration segment with TTS (preface voice), upload to MinIO, save audio_url to preface_text."""
+    db_qt = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
+    if not db_qt:
+        raise HTTPException(status_code=404, detail="Question type not found")
+    items_data = _parse_preface_items(db_qt.preface_text)
+    if item_index < 0 or item_index >= len(items_data):
+        raise HTTPException(status_code=400, detail="Invalid item index")
+    item = items_data[item_index]
+    content = (item["content"] or "").strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Preface item has no content")
+    # Use preface voice from config
+    voice_preface = getattr(settings, "ALIYUN_TTS_VOICE_PREFACE", settings.ALIYUN_TTS_VOICE)
+    tts = TTSService()
+    storage = StorageService()
+    try:
+        audio_data = tts.synthesize(text=content, voice=voice_preface)
+    except Exception as e:
+        print(f"Error in preface TTS synthesize: {str(e)}")
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"TTS failed: {str(e)}")
+    file_ext = getattr(tts, "format", "wav") or "wav"
+    object_name = f"preface/{question_type_id}/audio_{item_index}.{file_ext}"
+    try:
+        audio_url = storage.upload_file(
+            audio_data,
+            object_name,
+            content_type=f"audio/{file_ext}" if file_ext != "pcm" else "audio/pcm",
+        )
+    except Exception as e:
+        print(f"Error uploading preface audio: {str(e)}")
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+    # Update preface_text JSON: set audio_url for the item at item_index
+    try:
+        raw = json.loads(db_qt.preface_text or "[]")
+    except json.JSONDecodeError:
+        raw = []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list) or item_index >= len(raw):
+        raise HTTPException(status_code=400, detail="Invalid preface structure")
+    if isinstance(raw[item_index], dict):
+        raw[item_index]["audio_url"] = audio_url
+        db_qt.preface_text = json.dumps(raw, ensure_ascii=False)
+        db.commit()
+        db.refresh(db_qt)
+    return ApiResponse(code=200, message="生成成功", data={"audio_url": audio_url})
+
+
+@router.get("/", response_model=List[QuestionTypeResponse])
+async def list_question_types(
+    skip: int = 0,
+    limit: int = 100,
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List all question types with optional filters"""
+    query = db.query(QuestionType)
+    
+    question_types = query.order_by(QuestionType.id).offset(skip).limit(limit).all()
+    return question_types
+
+
+@router.post("/", response_model=QuestionTypeResponse, status_code=status.HTTP_201_CREATED)
+async def create_question_type(
+    question_type: QuestionTypeCreate,
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Create a new question type"""
+    # Check if type_code already exists
+    db_question_type = db.query(QuestionType).filter(
+        QuestionType.type_code == question_type.type_code
+    ).first()
+    if db_question_type:
+        raise HTTPException(status_code=400, detail="Question type code already exists")
+    
+    db_question_type = QuestionType(**question_type.dict())
+    db.add(db_question_type)
+    db.commit()
+    db.refresh(db_question_type)
+    return db_question_type
+
+
+@router.get("/{question_type_id}", response_model=QuestionTypeResponse)
+async def get_question_type(
+    question_type_id: int,
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Get a question type by ID"""
+    question_type = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
+    if not question_type:
+        raise HTTPException(status_code=404, detail="Question type not found")
+    return question_type
+
+
+@router.put("/{question_type_id}", response_model=QuestionTypeResponse)
+async def update_question_type(
+    question_type_id: int,
+    question_type_update: QuestionTypeUpdate,
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Update a question type"""
+    db_question_type = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
+    if not db_question_type:
+        raise HTTPException(status_code=404, detail="Question type not found")
+    
+    update_data = question_type_update.dict(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(db_question_type, key, value)
+    
+    db.commit()
+    db.refresh(db_question_type)
+    return db_question_type
+
+
+@router.delete("/{question_type_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_question_type(
+    question_type_id: int,
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete a question type"""
+    db_question_type = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
+    if not db_question_type:
+        raise HTTPException(status_code=404, detail="Question type not found")
+    
+    # Check if there are questions using this type
+    from app.models.question import Question
+    question_count = db.query(Question).filter(Question.question_type == question_type_id).count()
+    if question_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete question type: {question_count} questions are using this type"
+        )
+    
+    db.delete(db_question_type)
+    db.commit()
+    return None
+
