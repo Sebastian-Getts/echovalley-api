@@ -3,12 +3,13 @@ API v1 router
 """
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import auth, users, students, questions, question_types, miniprogram, student_answers, exam_papers, paper_questions, audio
+from app.api.v1.endpoints import auth, users, students, questions, question_types, miniprogram, student_answers, exam_papers, paper_questions, audio, tts
 
 api_router = APIRouter()
 
 api_router.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(audio.router, prefix="/audio", tags=["Audio"])
+api_router.include_router(tts.router, prefix="/tts", tags=["TTS"])
 api_router.include_router(users.router, prefix="/users", tags=["Users"])
 api_router.include_router(students.router, prefix="/students", tags=["Students"])
 api_router.include_router(questions.router, prefix="/questions", tags=["Questions"])
