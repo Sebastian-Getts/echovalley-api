@@ -14,7 +14,8 @@ from app.core.security import get_current_user
 from app.models.question_type import QuestionType
 from app.services.storage_service import StorageService
 from app.services.tts_service import TTSService
-from pydantic import BaseModel
+from app.api.v1.endpoints.tts import AVAILABLE_VOICES
+from pydantic import BaseModel, Field
 from datetime import datetime
 
 
@@ -63,6 +64,15 @@ class QuestionTypePrefaceSchema(BaseModel):
     type_code: str
     type_name: str
     items: List[PrefaceItemSchema]
+
+
+class PrefaceSynthesizeRequest(BaseModel):
+    """Request model for synthesizing preface items with optional voice parameter"""
+    voice: Optional[str] = Field(
+        None,
+        description="Optional voice code for TTS synthesis. If not provided, uses the default preface voice.",
+        max_length=50
+    )
 
 
 def _content_from_item(item: Dict[str, Any]) -> str:
@@ -132,6 +142,7 @@ async def list_preface_items(
 async def synthesize_preface_item(
     question_type_id: int,
     item_index: int,
+    request_data: PrefaceSynthesizeRequest = PrefaceSynthesizeRequest(),
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -146,12 +157,21 @@ async def synthesize_preface_item(
     content = (item["content"] or "").strip()
     if not content:
         raise HTTPException(status_code=400, detail="Preface item has no content")
-    # Use preface voice from config
-    voice_preface = getattr(settings, "ALIYUN_TTS_VOICE_PREFACE", settings.ALIYUN_TTS_VOICE)
+    # Determine voice to use
+    if request_data.voice:
+        # Validate the provided voice code
+        voice_codes = [voice["code"].lower() for voice in AVAILABLE_VOICES]
+        if request_data.voice.lower() not in voice_codes:
+            raise HTTPException(status_code=400, detail=f"Invalid voice code. Available voices: {', '.join([voice['code'] for voice in AVAILABLE_VOICES])}")
+        selected_voice = request_data.voice
+    else:
+        # Use preface voice from config
+        selected_voice = getattr(settings, "ALIYUN_TTS_VOICE_PREFACE", settings.ALIYUN_TTS_VOICE)
+
     tts = TTSService()
     storage = StorageService()
     try:
-        audio_data = tts.synthesize(text=content, voice=voice_preface)
+        audio_data = tts.synthesize(text=content, voice=selected_voice)
     except Exception as e:
         print(f"Error in preface TTS synthesize: {str(e)}")
         traceback.print_exc()
