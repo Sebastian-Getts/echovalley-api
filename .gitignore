@@ -35,8 +35,10 @@ ENV/
 
 # Environment variables (deprecated, use config.yaml)
 .env
-.env.*
-.env.*
+.env.local
+.env.*.local
+# Keep .env.example for reference
+!.env.example
 
 # Config with secrets
 config.yaml

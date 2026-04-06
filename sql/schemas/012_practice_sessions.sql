@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS t_practice_sessions (
     exam_paper_id BIGINT COMMENT '试卷ID（模拟考试时使用）',
     total_score DECIMAL(5,2) DEFAULT 0.0 COMMENT '总分',
     total_time_spent INT DEFAULT 0 COMMENT '已用总时间（秒）',
-    status TINYINT DEFAULT 1 COMMENT '1=进行中, 2=已完成',
+    status TINYINT DEFAULT 0 COMMENT '0=进行中, 1=已完成',
     created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
     updated_at DATETIME(3) DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='练习会话表';
@@ -29,6 +29,6 @@ CREATE INDEX idx_practice_sessions_created_at ON t_practice_sessions(created_at)
 -- exam_paper_id: 试卷ID（模拟考试时使用，关联t_exam_papers表的id）
 -- total_score: 总分
 -- total_time_spent: 已用总时间（秒）
--- status: 状态（1=进行中, 2=已完成）
+-- status: 状态（0=进行中, 1=已完成）
 -- created_at: 创建时间
 -- updated_at: 更新时间

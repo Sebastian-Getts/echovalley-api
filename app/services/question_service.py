@@ -1,12 +1,16 @@
 """
 Question service - Business logic layer for questions
 """
-from typing import List, Optional, Dict, Any
+import json
+import tempfile
+import os
+from typing import List, Optional, Dict, Any, Tuple
 from sqlalchemy.orm import Session
+from tinytag import TinyTag
 
 from app.repositories.question_repository import QuestionRepository
 from app.core.exceptions import NotFoundException, BadRequestException
-from app.services.tts_service import TTSService
+from app.services.tts_factory import get_tts_service
 from app.services.storage_service import StorageService
 
 
@@ -16,7 +20,7 @@ class QuestionService:
     def __init__(self, db: Session):
         self.repository = QuestionRepository(db)
         self.db = db
-        self.tts_service = TTSService()
+        self.tts_service = get_tts_service()
         self.storage_service = StorageService()
 
     def get_questions(
@@ -276,110 +280,146 @@ class QuestionService:
         
         return texts
 
-    def _generate_audio_for_text(self, text: str, question_id: int, index: int, raise_on_failure: bool = False) -> str:
+    def _generate_audio_for_text(self, text: str, question_id: int, index: int, raise_on_failure: bool = False) -> Tuple[str, Optional[float]]:
         """Generate audio for a single text and upload to MinIO.
-        When raise_on_failure=True (e.g. single-segment API), re-raise with real error; otherwise return ''."""
+        Returns (audio_url, duration_seconds).
+        When raise_on_failure=True (e.g. single-segment API), re-raise with real error; otherwise return ('', None)."""
         try:
             # Generate audio using TTS
             audio_data = self.tts_service.synthesize(text)
-            
+
+            # 🔥 计算音频时长（使用临时文件）
+            duration = None
+            file_extension = self.tts_service.format or "mp3"
+            try:
+                with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{file_extension}') as tmp_file:
+                    tmp_file.write(audio_data)
+                    tmp_file_path = tmp_file.name
+
+                try:
+                    audio_tag = TinyTag.get(tmp_file_path)
+                    duration = audio_tag.duration
+                    print(f"[TTS] Audio duration for question {question_id}, segment {index}: {duration:.2f}s")
+                finally:
+                    os.unlink(tmp_file_path)  # 删除临时文件
+            except Exception as e:
+                print(f"[TTS] Warning: Failed to calculate audio duration: {str(e)}")
+
             # Generate object name
-            file_extension = self.tts_service.format
             object_name = f"questions/{question_id}/audio_{index}.{file_extension}"
-            
+
             # Upload to MinIO
             audio_url = self.storage_service.upload_file(
                 audio_data,
                 object_name,
                 content_type=f"audio/{file_extension}" if file_extension != "pcm" else "audio/pcm"
             )
-            
-            return audio_url
+
+            return audio_url, duration
         except Exception as e:
             if raise_on_failure:
                 raise
             # Log error but don't fail the update (e.g. during batch save)
             print(f"Failed to generate audio for text: {str(e)}")
-            return ""
+            return "", None
 
-    def generate_audio_for_question(self, question_id: int, text: str, index: int) -> str:
-        """Generate audio for a single text segment (for admin debug). Returns audio_url or raises."""
+    def generate_audio_for_question(self, question_id: int, text: str, index: int) -> Dict[str, Any]:
+        """Generate audio for a single text segment (for admin debug). Returns dict with audio_url and duration."""
         question = self.repository.get(question_id)
         if not question:
             raise NotFoundException("题目不存在")
         if not text or not text.strip():
             raise BadRequestException("文本不能为空")
         try:
-            audio_url = self._generate_audio_for_text(text.strip(), question_id, index, raise_on_failure=True)
+            audio_url, duration = self._generate_audio_for_text(text.strip(), question_id, index, raise_on_failure=True)
         except Exception as e:
             raise BadRequestException(f"语音生成失败: {str(e)}")
         if not audio_url:
             raise BadRequestException("语音生成失败")
-        return audio_url
+        return {"audio_url": audio_url, "duration": round(duration, 2) if duration else None}
 
     def _update_audio_urls_in_content_json(
         self,
         content_json: Any,
         question_type: int,
         question_id: int,
-        audio_urls: Dict[int, str]
+        audio_data: Dict[int, Dict[str, Any]]
     ) -> Any:
-        """Update audio_url fields in content_json with generated URLs"""
-        if not audio_urls:
+        """Update audio_url and duration fields in content_json with generated data.
+        audio_data format: {index: {"audio_url": "...", "duration": 15.5}}"""
+        if not audio_data:
             return content_json
-        
+
         import copy
         updated_json = copy.deepcopy(content_json)
         url_index = 0
-        
+
         if question_type == 1:  # imitation
             if isinstance(updated_json, dict) and "content" in updated_json:
-                if url_index in audio_urls:
-                    updated_json["audio_url"] = audio_urls[url_index]
+                if url_index in audio_data:
+                    updated_json["audio_url"] = audio_data[url_index]["audio_url"]
+                    # 🔥 保存音频时长
+                    if audio_data[url_index].get("duration") is not None:
+                        updated_json["duration"] = round(audio_data[url_index]["duration"], 2)
                     url_index += 1
-        
+
         elif question_type == 2:  # listening
             if isinstance(updated_json, list):
                 for dialogue in updated_json:
                     if isinstance(dialogue, dict):
-                        # Update dialogue text audio_url
+                        # Update dialogue text audio_url and duration
                         if "text" in dialogue and isinstance(dialogue["text"], dict):
-                            if url_index in audio_urls:
-                                dialogue["text"]["audio_url"] = audio_urls[url_index]
+                            if url_index in audio_data:
+                                dialogue["text"]["audio_url"] = audio_data[url_index]["audio_url"]
+                                # 🔥 保存音频时长
+                                if audio_data[url_index].get("duration") is not None:
+                                    dialogue["text"]["duration"] = round(audio_data[url_index]["duration"], 2)
                                 url_index += 1
-                        # Update question audio_urls
+                        # Update question audio_urls and durations
                         if "questions" in dialogue and isinstance(dialogue["questions"], list):
                             for q in dialogue["questions"]:
                                 if isinstance(q, dict):
-                                    if url_index in audio_urls:
-                                        q["audio_url"] = audio_urls[url_index]
+                                    if url_index in audio_data:
+                                        q["audio_url"] = audio_data[url_index]["audio_url"]
+                                        # 🔥 保存音频时长
+                                        if audio_data[url_index].get("duration") is not None:
+                                            q["duration"] = round(audio_data[url_index]["duration"], 2)
                                         url_index += 1
-        
+
         elif question_type == 3:  # answering
             if isinstance(updated_json, dict):
-                # Update passage text audio_url
+                # Update passage text audio_url and duration
                 if "text" in updated_json and isinstance(updated_json["text"], dict):
-                    if url_index in audio_urls:
-                        updated_json["text"]["audio_url"] = audio_urls[url_index]
+                    if url_index in audio_data:
+                        updated_json["text"]["audio_url"] = audio_data[url_index]["audio_url"]
+                        # 🔥 保存音频时长
+                        if audio_data[url_index].get("duration") is not None:
+                            updated_json["text"]["duration"] = round(audio_data[url_index]["duration"], 2)
                         url_index += 1
-                # Update question audio_urls
+                # Update question audio_urls and durations
                 if "questions" in updated_json and isinstance(updated_json["questions"], list):
                     for q in updated_json["questions"]:
                         if isinstance(q, dict):
-                            if url_index in audio_urls:
-                                q["audio_url"] = audio_urls[url_index]
+                            if url_index in audio_data:
+                                q["audio_url"] = audio_data[url_index]["audio_url"]
+                                # 🔥 保存音频时长
+                                if audio_data[url_index].get("duration") is not None:
+                                    q["duration"] = round(audio_data[url_index]["duration"], 2)
                                 url_index += 1
-        
+
         elif question_type == 4:  # retelling
             if isinstance(updated_json, dict):
-                # Update question audio_urls
+                # Update question audio_urls and durations
                 if "questions" in updated_json and isinstance(updated_json["questions"], list):
                     for q in updated_json["questions"]:
                         if isinstance(q, dict):
-                            if url_index in audio_urls:
-                                q["audio_url"] = audio_urls[url_index]
+                            if url_index in audio_data:
+                                q["audio_url"] = audio_data[url_index]["audio_url"]
+                                # 🔥 保存音频时长
+                                if audio_data[url_index].get("duration") is not None:
+                                    q["duration"] = round(audio_data[url_index]["duration"], 2)
                                 url_index += 1
-        
+
         return updated_json
 
     def _has_text_changed(self, old_content_json: Any, new_content_json: Any, question_type: int) -> bool:
@@ -442,21 +482,24 @@ class QuestionService:
                 # Generate audio for changed texts
                 try:
                     texts = self._extract_texts_from_content_json(new_content_json, question_type_for_check)
-                    audio_urls = {}
-                    
+                    audio_data = {}  # 🔥 改为存储 audio_url 和 duration
+
                     for index, text in enumerate(texts):
                         if text and text.strip():
-                            audio_url = self._generate_audio_for_text(text, question_id, index)
+                            audio_url, duration = self._generate_audio_for_text(text, question_id, index)
                             if audio_url:
-                                audio_urls[index] = audio_url
-                    
-                    # Update content_json with audio URLs
-                    if audio_urls:
+                                audio_data[index] = {
+                                    "audio_url": audio_url,
+                                    "duration": round(duration, 2) if duration else None
+                                }
+
+                    # Update content_json with audio URLs and durations
+                    if audio_data:
                         updated_content_json = self._update_audio_urls_in_content_json(
                             new_content_json,
                             question_type_for_check,
                             question_id,
-                            audio_urls
+                            audio_data  # 🔥 传递 audio_data 而不是 audio_urls
                         )
                         mapped_data["content_json"] = updated_content_json
                 except Exception as e:

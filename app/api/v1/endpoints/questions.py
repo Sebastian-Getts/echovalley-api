@@ -145,14 +145,14 @@ async def generate_question_audio(
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """为题目中某一段文本单独生成语音（用于管理端调试 TTS），返回 audio_url"""
+    """为题目中某一段文本单独生成语音（用于管理端调试 TTS），返回 audio_url 和 duration"""
     try:
         service = QuestionService(db)
-        audio_url = service.generate_audio_for_question(question_id, body.text, body.index)
+        result = service.generate_audio_for_question(question_id, body.text, body.index)
         return ApiResponse(
             code=200,
             message="生成成功",
-            data={"audio_url": audio_url}
+            data=result  # 🔥 返回包含 audio_url 和 duration 的字典
         )
     except NotFoundException as e:
         return ApiResponse(

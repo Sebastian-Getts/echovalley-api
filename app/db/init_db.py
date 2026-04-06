@@ -203,8 +203,15 @@ def execute_sql_file(db: Session, file_path: Path, replace_passwords: bool = Fal
         raise
 
 
-def init_db(db: Session):
-    """Initialize database with schema and mock data"""
+def init_db(db: Session, load_mock_data: bool = True):
+    """
+    Initialize database with schema and mock data
+
+    Args:
+        db: Database session
+        load_mock_data: Whether to load mock data (default: True).
+                       Set to False to only create tables without loading data.
+    """
     try:
         # Get the project root directory
         project_root = Path(__file__).parent.parent.parent
@@ -276,10 +283,18 @@ def init_db(db: Session):
             else:
                 print(f"  Warning: Schema file not found: {schema_file}")
         
-        # Execute mock data SQL file (only if enabled)
+        # Execute mock data SQL file (only if enabled via parameter)
+        if not load_mock_data:
+            print("=" * 60)
+            print("Mock data initialization is SKIPPED")
+            print(f"  Reason: startup_mode is 'start' (not 'init')")
+            print("=" * 60)
+            return
+
+        # 兼容旧的配置方式：如果通过参数启用，还要检查配置文件
         if not settings.should_init_mock_data:
             print("=" * 60)
-            print("Mock data initialization is DISABLED")
+            print("Mock data initialization is DISABLED in config")
             print(f"  Environment: {settings.ENVIRONMENT}")
             print(f"  DEBUG: {settings.DEBUG}")
             print(f"  INIT_MOCK_DATA: {settings.INIT_MOCK_DATA}")
@@ -338,11 +353,22 @@ def init_db(db: Session):
 
 
 if __name__ == "__main__":
+    import argparse
     from app.core.database import SessionLocal
-    
+
+    parser = argparse.ArgumentParser(description="数据库初始化工具")
+    parser.add_argument(
+        "--no-mock",
+        action="store_true",
+        help="不加载 mock 数据，仅创建表结构"
+    )
+    args = parser.parse_args()
+
     db = SessionLocal()
     try:
-        init_db(db)
+        load_mock = not args.no_mock
+        print(f"初始化模式: {'仅创建表' if not load_mock else '创建表 + 加载 mock 数据'}")
+        init_db(db, load_mock_data=load_mock)
     finally:
         db.close()
 

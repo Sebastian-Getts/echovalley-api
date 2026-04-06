@@ -24,14 +24,14 @@ class VoiceResponse(BaseModel):
     language: str
 
 
-# Available voices list
+# Available voices list (MiniMax speech-2.8-hd)
 AVAILABLE_VOICES = [
-    {"code": "xiaoyun", "name": "小云（女声）", "language": "zh"},
-    {"code": "xiaogang", "name": "小刚（男声）", "language": "zh"},
-    {"code": "ruoxi", "name": "若兮（女声）", "language": "zh"},
-    {"code": "sicheng", "name": "思诚（男声）", "language": "zh"},
-    {"code": "Abby", "name": "Abby（English Female）", "language": "en"},
-    {"code": "xiaomei", "name": "小美（English Female）", "language": "zh"},
+    {"code": "female-tianmei", "name": "天美（女声甜美）", "language": "zh"},
+    {"code": "male-yangguang", "name": "阳光（男声温暖）", "language": "zh"},
+    {"code": "female-yujie", "name": "御姐（女声成熟）", "language": "zh"},
+    {"code": "male-qn-qingse", "name": "青涩（男声少年）", "language": "zh"},
+    {"code": "female-wanxiaomei", "name": "小美（女声温柔）", "language": "zh"},
+    {"code": "male-qn-biaocheng", "name": "标成（男声稳重）", "language": "zh"},
 ]
 
 

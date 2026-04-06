@@ -39,6 +39,12 @@ class QuestionResponse(BaseModel):
     difficulty: Optional[float] = None
     content_json: Optional[Union[Dict[str, Any], List[Any]]] = None  # 题目内容和配置（JSON格式，可能是字典或数组）
     created_at: Optional[str] = None
+    # 旁白语音相关字段（用于模仿朗读题型）
+    preface_audio_url: Optional[str] = None  # 旁白语音URL
+    preface_audio_duration: Optional[float] = None  # 🔥 旁白语音时长（秒）
+    preface_description: Optional[str] = None  # 旁白语音文字说明
+    # 新增：完整的旁白数组（用于听选信息等题型，共4个旁白）
+    preface_items: Optional[List[Dict[str, Any]]] = None
 
     @field_validator('created_at', mode='before')
     @classmethod

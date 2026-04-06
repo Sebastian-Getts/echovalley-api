@@ -1,12 +1,13 @@
 """
 MiniProgram endpoints - for WeChat mini-program
 """
+import json
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, status, Depends, Header
+from fastapi import APIRouter, HTTPException, status, Depends, Header, Query, UploadFile, File
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from pydantic import BaseModel
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.core.database import get_db
 from app.models.student import StudentUser
@@ -18,6 +19,7 @@ from app.models.answer_record import AnswerRecord
 from app.models.practice_session import PracticeSession
 from app.schemas.question import QuestionResponse
 from app.core.security import verify_password, get_password_hash
+from app.services.storage_service import StorageService
 
 router = APIRouter()
 
@@ -79,7 +81,8 @@ class StudentLoginResponse(BaseModel):
     """Student login response"""
     success: bool
     message: str
-    student_id: Optional[str] = None
+    student_id: Optional[str] = None  # 外部学号
+    student_db_id: Optional[int] = None  # 数据库整数ID（用于API调用）
     name: Optional[str] = None
     token: Optional[str] = None
 
@@ -114,8 +117,9 @@ async def student_login(
         "success": True,
         "message": "Login successful",
         "student_id": student.student_id,
+        "student_db_id": student.id,
         "name": student.real_name or "",
-        "token": f"student_{student.id}",  # 简单的token，实际应该使用JWT
+        "token": f"student_{student.id}",
     }
 
 
@@ -358,29 +362,92 @@ async def get_question_detail(
         Question.id == question_id,
         Question.is_active.is_(True)
     ).first()
-    
+
     if not question:
         raise HTTPException(status_code=404, detail="Question not found")
-    
-    # 使用 Pydantic model_validate 确保所有字段正确映射，包括 difficulty
-    return QuestionResponse.model_validate(question)
+
+    # 查询对应的题型，获取旁白语音数据
+    preface_audio_url = None
+    preface_audio_duration = None  # 🔥 新增：旁白语音时长
+    preface_description = None
+    preface_items = None  # 🔥 完整旁白数组
+
+    if question.question_type:
+        question_type = db.query(QuestionType).filter(
+            QuestionType.id == question.question_type
+        ).first()
+
+        if question_type and question_type.preface_text:
+            try:
+                raw_preface_items = json.loads(question_type.preface_text)
+                if isinstance(raw_preface_items, dict):
+                    raw_preface_items = [raw_preface_items]
+
+                # 规范化旁白字段名，与 _parse_preface_items 保持一致
+                # title_description/title_content/audio_content -> content
+                # 同时提取 duration
+                preface_items = []
+                for idx, item in enumerate(raw_preface_items):
+                    if not isinstance(item, dict):
+                        continue
+                    content = (
+                        item.get("title_description")
+                        or item.get("title_content")
+                        or item.get("audio_content")
+                        or ""
+                    )
+                    audio_url = item.get("audio_url") or ""
+                    duration = item.get("duration")
+                    preface_items.append({
+                        "index": idx,
+                        "content": content,
+                        "audio_url": audio_url,
+                        "duration": duration
+                    })
+
+                if preface_items and len(preface_items) > 0:
+                    first_item = preface_items[0]
+                    preface_audio_url = first_item.get("audio_url")
+                    preface_audio_duration = first_item.get("duration")  # 🔥 获取时长
+                    preface_description = first_item.get("content")
+            except (json.JSONDecodeError, TypeError) as e:
+                print(f"[Miniprogram] Failed to parse preface_text: {e}")
+
+    # 构建返回数据（注意：Question模型没有mode和type字段，这些字段在schema中是可选的）
+    result_dict = {
+        "id": question.id,
+        "title": question.title,
+        "mode": None,  # Question模型没有此字段
+        "type": None,  # Question模型没有此字段
+        "difficulty": question.difficulty,
+        "content_json": question.content_json,
+        "created_at": question.created_at.isoformat() if question.created_at else None,
+        "preface_audio_url": preface_audio_url,
+        "preface_audio_duration": preface_audio_duration,  # 🔥 返回时长
+        "preface_description": preface_description,
+        "preface_items": preface_items  # 🔥 返回完整旁白数组
+    }
+
+    return QuestionResponse(**result_dict)
 
 
 class AnswerSubmitRequest(BaseModel):
     """Answer submission request"""
+    session_id: int
     question_id: int
+    # answer_detail 改为数组格式，按子题顺序追加
+    answers: Optional[List[dict]] = None  # [{audio_url: str, duration: int}, ...]
     answer_text: Optional[str] = None
-    audio_url: Optional[str] = None
     selected_options: Optional[str] = None  # JSON string
 
 
 class AnswerSubmitResponse(BaseModel):
     """Answer submission response"""
     id: int
+    session_id: int
     student_id: int
     question_id: int
-    answer_text: Optional[str] = None
-    audio_url: Optional[str] = None
+    answer_detail: Optional[str] = None
     selected_options: Optional[str] = None
     score: Optional[float] = None
     grade: Optional[str] = None
@@ -395,14 +462,21 @@ async def submit_answer(
     db: Session = Depends(get_db),
     current_student: StudentUser = Depends(get_current_student),
 ):
-    """Submit answer for mini-program"""
+    """Submit answer for mini-program.
+
+    - session_id: 由前端从 /miniprogram/session/{question_id} 获取
+    - answers: 本次提交的录音数组 [{audio_url, duration}, ...]，按子题顺序
+    - 前端每完成一子题立即提交一次，answers 数组长度为1
+    """
+    import json
+
     # Verify student_id matches current student
     if current_student.id != student_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot submit answer for another student"
         )
-    
+
     # Verify question exists
     question = db.query(Question).filter(Question.id == answer_data.question_id).first()
     if not question:
@@ -410,82 +484,62 @@ async def submit_answer(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Question not found"
         )
-    
-    # Create or get practice session
-    # For simplicity, we create a new session for each answer
-    # In production, you might want to reuse sessions
-    import json
-    session = PracticeSession(
-        user_id=student_id,
-        mode=0 if question.usage_type == 2 else 1,  # 0=模拟考试, 1=专项练习
-        exam_paper_id=None,  # TODO: Set exam_paper_id if mode is 0
-        status=2  # 2=已完成
-    )
-    db.add(session)
-    db.flush()
-    
-    # Create answer record
-    # Calculate score (simplified - in production, use AI scoring)
-    score = None
-    max_score = 100.0
-    grade = None
-    
-    # Simple scoring logic (in production, use AI)
-    if answer_data.audio_url or answer_data.answer_text:
-        # Placeholder score - in production, use AI to score
-        score = 85.0
-    
-    if score is not None:
-        score_ratio = score / max_score * 100
-        if score_ratio >= 90:
-            grade = "优秀"
-        elif score_ratio >= 60:
-            grade = "及格"
-        else:
-            grade = "低分"
-    
-    # Format answer_detail and score_detail as JSON strings
-    answer_detail = json.dumps({"audio_url": answer_data.audio_url}) if answer_data.audio_url else None
-    score_detail = json.dumps({"score": score, "max_score": max_score}) if score is not None else None
-    
-    answer_record = AnswerRecord(
-        session_id=session.id,
-        user_id=student_id,
-        question_id=answer_data.question_id,
-        question_type=question.question_type,
-        answer_detail=answer_detail,
-        score_detail=score_detail
-    )
-    db.add(answer_record)
+
+    # Verify session exists and belongs to this student
+    session = db.query(PracticeSession).filter(
+        PracticeSession.id == answer_data.session_id,
+        PracticeSession.user_id == student_id
+    ).first()
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found"
+        )
+
+    # Find or create answer record for this (session, question)
+    answer_record = db.query(AnswerRecord).filter(
+        AnswerRecord.session_id == session.id,
+        AnswerRecord.question_id == answer_data.question_id
+    ).first()
+
+    if answer_record:
+        # 追加到现有 answer_detail 数组
+        existing_answers = []
+        if answer_record.answer_detail:
+            try:
+                existing_answers = json.loads(answer_record.answer_detail)
+            except (json.JSONDecodeError, TypeError):
+                existing_answers = []
+
+        # 将新答案追加到数组
+        if answer_data.answers:
+            existing_answers.extend(answer_data.answers)
+
+        answer_record.answer_detail = json.dumps(existing_answers) if existing_answers else None
+    else:
+        # 新建 answer_record
+        answer_record = AnswerRecord(
+            session_id=session.id,
+            user_id=student_id,
+            question_id=answer_data.question_id,
+            question_type=question.question_type,
+            answer_detail=json.dumps(answer_data.answers) if answer_data.answers else None,
+            score_detail=None
+        )
+        db.add(answer_record)
+
     db.commit()
     db.refresh(answer_record)
-    
-    # Parse answer_detail and score_detail for response
-    audio_url = answer_data.audio_url
-    if answer_record.answer_detail:
-        try:
-            answer_data_parsed = json.loads(answer_record.answer_detail)
-            audio_url = answer_data_parsed.get("audio_url", answer_data.audio_url)
-        except:
-            pass
-    
-    score_value = score
-    if answer_record.score_detail:
-        try:
-            score_data_parsed = json.loads(answer_record.score_detail)
-            score_value = score_data_parsed.get("score")
-        except:
-            pass
-    
+
     return {
         "id": answer_record.id,
+        "session_id": session.id,
         "student_id": answer_record.user_id,
         "question_id": answer_record.question_id,
-        "answer_text": answer_data.answer_text,
-        "audio_url": audio_url,
+        "answer_detail": answer_record.answer_detail,
         "selected_options": answer_data.selected_options,
-        "score": float(score_value) if score_value else None,
-        "grade": grade,
+        "score": None,
+        "grade": None,
         "status": "submitted",
         "submitted_at": answer_record.created_at or datetime.utcnow()
     }
@@ -516,14 +570,20 @@ async def get_student_answers(
         question = db.query(Question).filter(Question.id == record.question_id).first()
         
         # Parse answer_detail and score_detail
-        audio_url = None
+        # answer_detail 新格式: [{audio_url, duration}, ...] (list)
+        # 旧格式兼容: {audio_url} (dict)
+        answer_detail_list = None
         if record.answer_detail:
             try:
                 answer_data_parsed = json.loads(record.answer_detail)
-                audio_url = answer_data_parsed.get("audio_url")
+                if isinstance(answer_data_parsed, list):
+                    answer_detail_list = answer_data_parsed
+                elif isinstance(answer_data_parsed, dict):
+                    # 兼容旧格式: 包装成列表
+                    answer_detail_list = [answer_data_parsed]
             except:
                 pass
-        
+
         score = None
         max_score = None
         grade = None
@@ -548,7 +608,7 @@ async def get_student_answers(
             "student_id": record.user_id,
             "question_id": record.question_id,
             "question_title": question.title if question else None,
-            "audio_url": audio_url,
+            "answer_detail": answer_detail_list,
             "score": float(score) if score else None,
             "max_score": float(max_score) if max_score else None,
             "grade": grade,
@@ -609,9 +669,287 @@ async def change_password(
     # Update password
     current_student.password_hash = get_password_hash(password_data.new_password)
     db.commit()
-    
+
     return {
         "success": True,
         "message": "Password changed successfully"
     }
 
+
+class PresignedUrlRequest(BaseModel):
+    """Presigned URL request"""
+    url: str  # MinIO public URL
+
+
+@router.post("/audio/presigned")
+async def get_presigned_audio_url(
+    request: PresignedUrlRequest,
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """
+    Generate presigned MinIO URL for authenticated student.
+
+    This endpoint allows miniprogram to get temporary access to audio files
+    without requiring HTTP authentication headers (which InnerAudioContext cannot send).
+
+    - If the URL is from our MinIO bucket, returns the original URL (bucket is publicly accessible)
+    - If the URL is external (not MinIO), returns the original URL unchanged
+    """
+    try:
+        storage = StorageService()
+
+        # Try to parse as MinIO public URL
+        parsed = storage.parse_object_from_public_url(request.url)
+
+        if parsed:
+            # It's a MinIO URL - return the original URL since bucket is publicly accessible
+            return {
+                "url": request.url,
+                "expires_in": 0,
+                "type": "original"
+            }
+        else:
+            # Not a MinIO URL - return original URL (for external URLs like example.com)
+            return {
+                "url": request.url,
+                "expires_in": 0,
+                "type": "original"
+            }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to process audio URL: {str(e)}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Session management
+# ---------------------------------------------------------------------------
+
+class SessionStatusResponse(BaseModel):
+    """Session status for a question"""
+    session_id: int
+    status: int  # 0=进行中, 1=已完成
+    has_answer_record: bool
+    answer_count: int  # 已提交的子题数量
+    answer_detail: Optional[str] = None  # JSON array
+
+
+@router.get("/session/{question_id}", response_model=SessionStatusResponse)
+async def get_or_create_session(
+    question_id: int,
+    db: Session = Depends(get_db),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Get or create a practice session for the given question.
+
+    Flow:
+    1. Query answer_record for this (student, question) pair to find session_id
+    2. If none found -> create new session + empty answer_record (to prevent duplicates)
+    3. If found with answer_detail -> session is in progress or completed
+    4. If found with no answer_detail and status=0 -> session is empty/in progress
+
+    Frontend uses response to decide which dialog to show.
+    """
+    import json
+
+    # Find existing answer record for this student+question
+    existing_record = db.query(AnswerRecord).filter(
+        AnswerRecord.user_id == current_student.id,
+        AnswerRecord.question_id == question_id
+    ).first()
+
+    if existing_record:
+        session = db.query(PracticeSession).filter(
+            PracticeSession.id == existing_record.session_id
+        ).first()
+
+        if session:
+            answer_count = 0
+            answer_detail = None
+            if existing_record.answer_detail:
+                try:
+                    answers = json.loads(existing_record.answer_detail)
+                    if isinstance(answers, list):
+                        answer_count = len(answers)
+                        answer_detail = existing_record.answer_detail
+                except (json.JSONDecodeError, TypeError):
+                    answer_count = 1  # old format, treat as 1
+
+            return {
+                "session_id": session.id,
+                "status": session.status,
+                "has_answer_record": answer_count > 0,
+                "answer_count": answer_count,
+                "answer_detail": answer_detail
+            }
+
+    # No existing answer_record -> create new session + empty answer_record
+    # This ensures next time user enters the same question, we reuse the same session
+    question = db.query(Question).filter(Question.id == question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found")
+
+    session = PracticeSession(
+        user_id=current_student.id,
+        mode=0 if question.usage_type == 2 else 1,
+        exam_paper_id=None,
+        status=0  # 进行中
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+
+    # Create empty answer_record immediately to reserve this session for this question
+    answer_record = AnswerRecord(
+        session_id=session.id,
+        user_id=current_student.id,
+        question_id=question_id,
+        question_type=question.question_type,
+        answer_detail=None,
+        score_detail=None
+    )
+    db.add(answer_record)
+    db.commit()
+
+    return {
+        "session_id": session.id,
+        "status": 0,
+        "has_answer_record": False,
+        "answer_count": 0,
+        "answer_detail": None
+    }
+
+
+@router.post("/session/{question_id}/reset")
+async def reset_session(
+    question_id: int,
+    db: Session = Depends(get_db),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Reset session and answer record for restart.
+
+    Deletes existing answer_record and creates a fresh session.
+    Called when user chooses to restart after completion or partial progress.
+    """
+    question = db.query(Question).filter(Question.id == question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found")
+
+    # Find old session_id before deleting answer_record
+    old_record = db.query(AnswerRecord).filter(
+        AnswerRecord.user_id == current_student.id,
+        AnswerRecord.question_id == question_id
+    ).first()
+    old_session_id = old_record.session_id if old_record else None
+
+    # Delete existing answer record
+    db.query(AnswerRecord).filter(
+        AnswerRecord.user_id == current_student.id,
+        AnswerRecord.question_id == question_id
+    ).delete()
+
+    # Delete old session if any
+    if old_session_id:
+        db.query(PracticeSession).filter(
+            PracticeSession.id == old_session_id
+        ).delete()
+
+    # Create new session
+    session = PracticeSession(
+        user_id=current_student.id,
+        mode=0 if question.usage_type == 2 else 1,
+        exam_paper_id=None,
+        status=0  # 进行中
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+
+    return {
+        "session_id": session.id,
+        "status": 0,
+        "message": "Session reset successfully"
+    }
+
+
+# ---------------------------------------------------------------------------
+# Audio upload
+# ---------------------------------------------------------------------------
+
+
+@router.post("/audio/upload")
+async def upload_audio(
+    file: UploadFile = File(...),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Upload recorded audio from mini-program to MinIO.
+
+    Path format: recordings/{student_id}/{question_id}/{timestamp}.mp3
+    Returns the MinIO public URL.
+    """
+    import uuid
+    from datetime import datetime
+
+    # Validate content type
+    allowed_types = ["audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/pcm"]
+    if file.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file type: {file.content_type}"
+        )
+
+    # Read file data
+    file_data = await file.read()
+    if not file_data:
+        raise HTTPException(status_code=400, detail="Empty file")
+
+    # Determine extension
+    ext = "mp3"
+    if file.content_type == "audio/wav" or file.content_type == "audio/x-wav":
+        ext = "wav"
+    elif file.content_type == "audio/pcm":
+        ext = "pcm"
+
+    # Generate object name
+    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    object_name = f"recordings/{current_student.id}/{uuid.uuid4().hex}/{timestamp}.{ext}"
+
+    # Upload to MinIO
+    storage = StorageService()
+    content_type = file.content_type if file.content_type else "audio/mpeg"
+    audio_url = storage.upload_file(file_data, object_name, content_type)
+
+    return {
+        "audio_url": audio_url,
+        "object_name": object_name,
+        "size": len(file_data)
+    }
+
+
+@router.post("/session/{question_id}/complete")
+async def complete_session(
+    question_id: int,
+    db: Session = Depends(get_db),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Mark session as completed. Called when all sub-questions are done."""
+    # Find session by looking up answer_record
+    answer_record = db.query(AnswerRecord).filter(
+        AnswerRecord.user_id == current_student.id,
+        AnswerRecord.question_id == question_id
+    ).first()
+
+    if not answer_record:
+        raise HTTPException(status_code=404, detail="No answer record found")
+
+    session = db.query(PracticeSession).filter(
+        PracticeSession.id == answer_record.session_id
+    ).first()
+
+    if session:
+        session.status = 1  # 已完成
+        db.commit()
+
+    return {"status": "completed", "session_id": session.id if session else None}

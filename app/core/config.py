@@ -1,11 +1,19 @@
 """
-Application configuration - 全部从 config.yaml 加载
+Application configuration - 支持 config.yaml 和 .env 文件
+优先级：环境变量 > .env 文件 > config.yaml > 默认值
 """
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
 from pydantic import BaseModel, field_validator
+from dotenv import load_dotenv
+
+# 加载 .env 文件
+_load_env_path = Path(__file__).resolve().parent.parent.parent / ".env"
+if _load_env_path.exists():
+    load_dotenv(_load_env_path)
 
 
 def _find_config_path() -> Path:
@@ -51,6 +59,7 @@ def _flatten_for_settings(raw: Dict[str, Any]) -> Dict[str, Any]:
         },
         "cors": {"origins": "CORS_ORIGINS"},
         "admin": {"username": "ADMIN_USERNAME", "password": "ADMIN_PASSWORD"},
+        "tts": {"provider": "TTS_PROVIDER"},
         "aliyun_tts": {
             "url": "ALIYUN_TTS_URL",
             "appkey": "ALIYUN_TTS_APPKEY",
@@ -65,6 +74,18 @@ def _flatten_for_settings(raw: Dict[str, Any]) -> Dict[str, Any]:
             "pitch_rate": "ALIYUN_TTS_PITCH_RATE",
             "volume": "ALIYUN_TTS_VOLUME",
             "ssl_verify": "ALIYUN_TTS_SSL_VERIFY",
+        },
+        "minimax_tts": {
+            "api_key": "MINIMAX_API_KEY",
+            "base_url": "MINIMAX_TTS_BASE_URL",
+            "model": "MINIMAX_TTS_MODEL",
+            "voice": "MINIMAX_TTS_VOICE",
+            "voice_preface": "MINIMAX_TTS_VOICE_PREFACE",
+            "speed": "MINIMAX_TTS_SPEED",
+            "volume": "MINIMAX_TTS_VOLUME",
+            "pitch": "MINIMAX_TTS_PITCH",
+            "format": "MINIMAX_TTS_FORMAT",
+            "sample_rate": "MINIMAX_TTS_SAMPLE_RATE",
         },
         "minio": {
             "endpoint": "MINIO_ENDPOINT",
@@ -85,7 +106,7 @@ def _flatten_for_settings(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class Settings(BaseModel):
-    """Application settings - 全部从 config.yaml 加载"""
+    """Application settings - 支持 config.yaml、.env 文件和环境变量"""
 
     # Application
     APP_NAME: str = "EchoValley API"
@@ -110,6 +131,9 @@ class Settings(BaseModel):
     ADMIN_USERNAME: str = "admin"
     ADMIN_PASSWORD: str = "admin123"
 
+    # TTS Provider Selection: "minimax" or "aliyun"
+    TTS_PROVIDER: str = "minimax"
+
     # Aliyun TTS
     ALIYUN_TTS_URL: str = "wss://nls-gateway-cn-shanghai.aliyuncs.com/ws/v1"
     ALIYUN_TTS_APPKEY: str = ""
@@ -123,7 +147,19 @@ class Settings(BaseModel):
     ALIYUN_TTS_SPEECH_RATE: int = 0
     ALIYUN_TTS_PITCH_RATE: int = 0
     ALIYUN_TTS_VOLUME: int = 50
-    ALIYUN_TTS_SSL_VERIFY: bool = True
+    ALIYUN_TTS_SSL_VERIFY: bool = False
+
+    # MiniMax TTS
+    MINIMAX_API_KEY: str = ""
+    MINIMAX_TTS_BASE_URL: str = "https://api.minimaxi.com/v1/t2a_v2"
+    MINIMAX_TTS_MODEL: str = "speech-2.8-hd"
+    MINIMAX_TTS_VOICE: str = "female-tianmei"
+    MINIMAX_TTS_VOICE_PREFACE: str = "female-tianmei"
+    MINIMAX_TTS_SPEED: float = 1.0
+    MINIMAX_TTS_VOLUME: float = 1.0
+    MINIMAX_TTS_PITCH: int = 0
+    MINIMAX_TTS_FORMAT: str = "mp3"
+    MINIMAX_TTS_SAMPLE_RATE: int = 32000
 
     # MinIO
     MINIO_ENDPOINT: str = "localhost:9000"
@@ -161,10 +197,42 @@ class Settings(BaseModel):
 
 
 def _create_settings() -> Settings:
-    """从 config.yaml 加载并创建 Settings 实例"""
+    """从 config.yaml、环境变量和默认值创建 Settings 实例"""
+    # 1. 从 config.yaml 加载配置
     raw = _load_yaml_config()
     flat = _flatten_for_settings(raw)
-    # 传入 YAML 中的值（包括 ""、[]、0、False），未配置的键使用 Settings 默认值
+
+    # 2. 从环境变量覆盖（环境变量优先级更高）
+    env_overrides = {}
+    # TTS Provider
+    if os.getenv("TTS_PROVIDER"):
+        env_overrides["TTS_PROVIDER"] = os.getenv("TTS_PROVIDER")
+    # MiniMax TTS 配置
+    if os.getenv("MINIMAX_API_KEY"):
+        env_overrides["MINIMAX_API_KEY"] = os.getenv("MINIMAX_API_KEY")
+    if os.getenv("MINIMAX_TTS_BASE_URL"):
+        env_overrides["MINIMAX_TTS_BASE_URL"] = os.getenv("MINIMAX_TTS_BASE_URL")
+    if os.getenv("MINIMAX_TTS_MODEL"):
+        env_overrides["MINIMAX_TTS_MODEL"] = os.getenv("MINIMAX_TTS_MODEL")
+    if os.getenv("MINIMAX_TTS_VOICE"):
+        env_overrides["MINIMAX_TTS_VOICE"] = os.getenv("MINIMAX_TTS_VOICE")
+    if os.getenv("MINIMAX_TTS_VOICE_PREFACE"):
+        env_overrides["MINIMAX_TTS_VOICE_PREFACE"] = os.getenv("MINIMAX_TTS_VOICE_PREFACE")
+    if os.getenv("MINIMAX_TTS_SPEED"):
+        env_overrides["MINIMAX_TTS_SPEED"] = float(os.getenv("MINIMAX_TTS_SPEED"))
+    if os.getenv("MINIMAX_TTS_VOLUME"):
+        env_overrides["MINIMAX_TTS_VOLUME"] = float(os.getenv("MINIMAX_TTS_VOLUME"))
+    if os.getenv("MINIMAX_TTS_PITCH"):
+        env_overrides["MINIMAX_TTS_PITCH"] = int(os.getenv("MINIMAX_TTS_PITCH"))
+    if os.getenv("MINIMAX_TTS_FORMAT"):
+        env_overrides["MINIMAX_TTS_FORMAT"] = os.getenv("MINIMAX_TTS_FORMAT")
+    if os.getenv("MINIMAX_TTS_SAMPLE_RATE"):
+        env_overrides["MINIMAX_TTS_SAMPLE_RATE"] = int(os.getenv("MINIMAX_TTS_SAMPLE_RATE"))
+
+    # 3. 合并配置（环境变量覆盖 YAML 配置）
+    flat.update(env_overrides)
+
+    # 4. 创建 Settings 实例，未配置的键使用默认值
     return Settings(**flat)
 
 

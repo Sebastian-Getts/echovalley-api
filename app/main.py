@@ -128,10 +128,16 @@ app.include_router(api_router, prefix="/api/v1")
 @app.on_event("startup")
 async def startup_event():
     """Initialize database on startup"""
+    import os
+
+    # 获取启动模式（从 run.py 传递的环境变量）
+    startup_mode = os.getenv("STARTUP_MODE", "start")  # 默认为 start
+
     print("=" * 60)
-    print("Starting database initialization...")
+    print(f"Starting database initialization...")
     print(f"Database URL: {settings.DATABASE_URL}")
-    
+    print(f"Startup Mode: {startup_mode}")
+
     # Check database type
     db_url_lower = settings.DATABASE_URL.lower()
     if "sqlite" in db_url_lower:
@@ -143,17 +149,19 @@ async def startup_event():
         print("    url: mysql+pymysql://root:password@localhost:3306/echovalley?charset=utf8mb4")
         print("=" * 60)
         return
-    
+
     if "mysql" in db_url_lower or "mariadb" in db_url_lower:
         print("✓ MySQL database detected")
     else:
         print(f"⚠ Warning: Unknown database type in URL")
-    
+
     print("=" * 60)
-    
+
     db = SessionLocal()
     try:
-        init_db(db)
+        # 根据 startup_mode 决定是否加载 mock 数据
+        load_mock_data = (startup_mode == "init")
+        init_db(db, load_mock_data=load_mock_data)
         print("=" * 60)
         print("Database initialization completed successfully!")
         print("=" * 60)

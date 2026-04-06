@@ -3,7 +3,10 @@ Question Type management endpoints
 """
 import json
 import traceback
+import tempfile
+import os
 from typing import Any, Dict, List, Optional
+from io import BytesIO
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -13,10 +16,11 @@ from app.core.response import ApiResponse
 from app.core.security import get_current_user
 from app.models.question_type import QuestionType
 from app.services.storage_service import StorageService
-from app.services.tts_service import TTSService
+from app.services.tts_factory import get_tts_service
 from app.api.v1.endpoints.tts import AVAILABLE_VOICES
 from pydantic import BaseModel, Field
 from datetime import datetime
+from tinytag import TinyTag
 
 
 class QuestionTypeBase(BaseModel):
@@ -165,18 +169,39 @@ async def synthesize_preface_item(
             raise HTTPException(status_code=400, detail=f"Invalid voice code. Available voices: {', '.join([voice['code'] for voice in AVAILABLE_VOICES])}")
         selected_voice = request_data.voice
     else:
-        # Use preface voice from config
-        selected_voice = getattr(settings, "ALIYUN_TTS_VOICE_PREFACE", settings.ALIYUN_TTS_VOICE)
+        # Use preface voice from config (MiniMax)
+        selected_voice = getattr(settings, "MINIMAX_TTS_VOICE_PREFACE", settings.MINIMAX_TTS_VOICE)
 
-    tts = TTSService()
+    tts = get_tts_service()
     storage = StorageService()
+
+    # 🔥 获取文件扩展名（需要在计算 duration 之前定义）
+    file_ext = getattr(tts, "format", "wav") or "wav"
+
     try:
         audio_data = tts.synthesize(text=content, voice=selected_voice)
     except Exception as e:
         print(f"Error in preface TTS synthesize: {str(e)}")
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"TTS failed: {str(e)}")
-    file_ext = getattr(tts, "format", "wav") or "wav"
+
+    # 🔥 计算音频时长（使用临时文件）
+    duration = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{file_ext}') as tmp_file:
+            tmp_file.write(audio_data)
+            tmp_file_path = tmp_file.name
+
+        try:
+            audio_tag = TinyTag.get(tmp_file_path)
+            duration = audio_tag.duration
+            print(f"[TTS] Audio duration for item {item_index}: {duration:.2f}s")
+        finally:
+            os.unlink(tmp_file_path)  # 删除临时文件
+    except Exception as e:
+        print(f"[TTS] Warning: Failed to calculate audio duration: {str(e)}")
+        # 继续执行，duration 保持为 None
+
     object_name = f"preface/{question_type_id}/audio_{item_index}.{file_ext}"
     try:
         audio_url = storage.upload_file(
@@ -199,10 +224,118 @@ async def synthesize_preface_item(
         raise HTTPException(status_code=400, detail="Invalid preface structure")
     if isinstance(raw[item_index], dict):
         raw[item_index]["audio_url"] = audio_url
+        # 🔥 保存音频时长到 JSON
+        if duration is not None:
+            raw[item_index]["duration"] = round(duration, 2)
         db_qt.preface_text = json.dumps(raw, ensure_ascii=False)
         db.commit()
         db.refresh(db_qt)
-    return ApiResponse(code=200, message="生成成功", data={"audio_url": audio_url})
+    return ApiResponse(code=200, message="生成成功", data={"audio_url": audio_url, "duration": duration})
+
+
+@router.post(
+    "/{question_type_id}/preface-items/synthesize-all",
+    response_model=ApiResponse[Dict[str, Any]],
+)
+async def synthesize_all_preface_items(
+    question_type_id: int,
+    request_data: PrefaceSynthesizeRequest = PrefaceSynthesizeRequest(),
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Synthesize all preface narration segments with TTS (preface voice), upload to MinIO, save audio_url to preface_text."""
+    db_qt = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
+    if not db_qt:
+        raise HTTPException(status_code=404, detail="Question type not found")
+
+    items_data = _parse_preface_items(db_qt.preface_text)
+    if not items_data:
+        raise HTTPException(status_code=400, detail="No preface items found")
+
+    # Determine voice to use
+    if request_data.voice:
+        # Validate the provided voice code
+        voice_codes = [voice["code"].lower() for voice in AVAILABLE_VOICES]
+        if request_data.voice.lower() not in voice_codes:
+            raise HTTPException(status_code=400, detail=f"Invalid voice code. Available voices: {', '.join([voice['code'] for voice in AVAILABLE_VOICES])}")
+        selected_voice = request_data.voice
+    else:
+        # Use preface voice from config (MiniMax)
+        selected_voice = getattr(settings, "MINIMAX_TTS_VOICE_PREFACE", settings.MINIMAX_TTS_VOICE)
+
+    tts = get_tts_service()
+    storage = StorageService()
+    file_ext = getattr(tts, "format", "wav") or "wav"
+
+    # Parse preface_text JSON
+    try:
+        raw = json.loads(db_qt.preface_text or "[]")
+    except json.JSONDecodeError:
+        raw = []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="Invalid preface structure")
+
+    # Synthesize all items
+    results = []
+    errors = []
+
+    for i, item in enumerate(items_data):
+        content = (item["content"] or "").strip()
+        if not content:
+            errors.append(f"Item {i}: no content")
+            continue
+
+        try:
+            audio_data = tts.synthesize(text=content, voice=selected_voice)
+
+            # 🔥 计算音频时长（使用临时文件）
+            duration = None
+            try:
+                with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{file_ext}') as tmp_file:
+                    tmp_file.write(audio_data)
+                    tmp_file_path = tmp_file.name
+
+                try:
+                    audio_tag = TinyTag.get(tmp_file_path)
+                    duration = audio_tag.duration
+                    print(f"[TTS] Audio duration for item {i}: {duration:.2f}s")
+                finally:
+                    os.unlink(tmp_file_path)  # 删除临时文件
+            except Exception as e:
+                print(f"[TTS] Warning: Failed to calculate audio duration for item {i}: {str(e)}")
+
+            object_name = f"preface/{question_type_id}/audio_{i}.{file_ext}"
+            audio_url = storage.upload_file(
+                audio_data,
+                object_name,
+                content_type=f"audio/{file_ext}" if file_ext != "pcm" else "audio/pcm",
+            )
+
+            # Update audio_url and duration in raw data
+            if i < len(raw) and isinstance(raw[i], dict):
+                raw[i]["audio_url"] = audio_url
+                # 🔥 保存音频时长到 JSON
+                if duration is not None:
+                    raw[i]["duration"] = round(duration, 2)
+
+            results.append({"index": i, "audio_url": audio_url, "duration": duration})
+        except Exception as e:
+            print(f"Error synthesizing preface item {i}: {str(e)}")
+            traceback.print_exc()
+            errors.append(f"Item {i}: {str(e)}")
+
+    # Save updated preface_text
+    db_qt.preface_text = json.dumps(raw, ensure_ascii=False)
+    db.commit()
+    db.refresh(db_qt)
+
+    return ApiResponse(
+        code=200,
+        message=f"生成完成：成功 {len(results)} 个，失败 {len(errors)} 个",
+        data={"results": results, "errors": errors}
+    )
 
 
 @router.get("/", response_model=List[QuestionTypeResponse])
