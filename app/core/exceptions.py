@@ -35,3 +35,9 @@ class ForbiddenException(ApiException):
     def __init__(self, message: str = "无权限访问"):
         super().__init__(code=403, message=message, status_code=status.HTTP_403_FORBIDDEN)
 
+
+class ConflictException(ApiException):
+    """Conflict exception (e.g. trying to mutate a released resource)."""
+    def __init__(self, message: str = "资源状态冲突"):
+        super().__init__(code=409, message=message, status_code=status.HTTP_409_CONFLICT)
+

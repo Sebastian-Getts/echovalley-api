@@ -10,7 +10,11 @@ from app.core.security import get_current_user
 from app.core.response import ApiResponse, ApiPaginatedResponse
 from app.services.answer_record_service import AnswerRecordService
 from app.schemas.student_answer import ManualScoreRequest
-from app.core.exceptions import NotFoundException, BadRequestException
+from app.core.exceptions import (
+    ConflictException,
+    NotFoundException,
+    BadRequestException,
+)
 
 router = APIRouter()
 
@@ -22,15 +26,24 @@ async def score_student_answer(
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """教师人工评分；自动评分方案确定前的唯一评分写入口。"""
+    """教师人工评分；自动评分方案确定前的唯一评分写入口。
+
+    当评分对象属于考试会话（mode == 0 且 exam_paper_id 非空）时：
+    * 若会话已发布（grading_status == 3），返回 409 提示先撤回；
+    * 评分成功后会话 grading_status 提升为 1（评分中）；
+    * graded_by 写入当前教师 user_id，供后续 PR 4 的整卷评分页引用。
+    """
     try:
         result = AnswerRecordService(db).score_answer_record(
             record_id=record_id,
             score=score_data.score,
             max_score=score_data.max_score,
             feedback=score_data.feedback,
+            graded_by_username=current_username,
         )
         return ApiResponse(code=200, message="评分已保存", data=result)
+    except ConflictException as exc:
+        return ApiResponse(code=exc.code, message=exc.message, data=None)
     except (NotFoundException, BadRequestException) as exc:
         return ApiResponse(code=exc.code, message=exc.message, data=None)
 
