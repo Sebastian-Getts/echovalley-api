@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.api.v1.api import api_router
 from app.db.init_db import init_db
+from app.db.schema_check import run_startup_schema_checks
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -197,6 +198,12 @@ async def startup_event():
             result_message = "Database connection verified; schema initialization skipped."
         print("=" * 60)
         print(result_message)
+        # Always run a drift check, regardless of mode, so operators see
+        # model-vs-DB mismatches at startup rather than as 500s in production.
+        schema_ok = run_startup_schema_checks(db)
+        if not schema_ok:
+            print("⚠ Application is starting with an inconsistent schema; some")
+            print("  endpoints will return 500. See the drift report above.")
         print("=" * 60)
     except Exception as e:
         print("=" * 60)
