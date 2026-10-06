@@ -18,6 +18,7 @@ from app.models.question_type import QuestionType
 from app.services.storage_service import StorageService
 from app.services.tts_factory import get_tts_service
 from app.api.v1.endpoints.tts import AVAILABLE_VOICES
+from app.domain.question_rules import ID_TO_TYPE
 from pydantic import BaseModel, Field
 from datetime import datetime
 from tinytag import TinyTag
@@ -29,7 +30,7 @@ class QuestionTypeBase(BaseModel):
     type_name: str
     score: int = 0
     section_counts: int = 0
-    preface_text: str = ""
+    preface_text: Optional[str] = None
 
 
 class QuestionTypeCreate(QuestionTypeBase):
@@ -49,7 +50,7 @@ class QuestionTypeResponse(QuestionTypeBase):
     """Schema for question type response"""
     id: int
     created_at: datetime
-    updated_at: datetime = None
+    updated_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -114,6 +115,13 @@ def _parse_preface_items(preface_text: Optional[str]) -> List[Dict[str, Any]]:
 router = APIRouter()
 
 
+def _immutable_question_types() -> None:
+    raise HTTPException(
+        status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
+        detail="题型为系统固定定义，不允许新增、修改或删除",
+    )
+
+
 @router.get("/preface-items", response_model=ApiResponse[List[QuestionTypePrefaceSchema]])
 async def list_preface_items(
     current_username: str = Depends(get_current_user),
@@ -141,7 +149,7 @@ async def list_preface_items(
 
 @router.post(
     "/{question_type_id}/preface-items/{item_index}/synthesize",
-    response_model=ApiResponse[Dict[str, str]],
+    response_model=ApiResponse[Dict[str, Any]],
 )
 async def synthesize_preface_item(
     question_type_id: int,
@@ -151,6 +159,8 @@ async def synthesize_preface_item(
     db: Session = Depends(get_db),
 ):
     """Synthesize one preface narration segment with TTS (preface voice), upload to MinIO, save audio_url to preface_text."""
+    if question_type_id not in ID_TO_TYPE:
+        raise HTTPException(status_code=404, detail="Question type not found")
     db_qt = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
     if not db_qt:
         raise HTTPException(status_code=404, detail="Question type not found")
@@ -244,6 +254,8 @@ async def synthesize_all_preface_items(
     db: Session = Depends(get_db),
 ):
     """Synthesize all preface narration segments with TTS (preface voice), upload to MinIO, save audio_url to preface_text."""
+    if question_type_id not in ID_TO_TYPE:
+        raise HTTPException(status_code=404, detail="Question type not found")
     db_qt = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
     if not db_qt:
         raise HTTPException(status_code=404, detail="Question type not found")
@@ -358,19 +370,8 @@ async def create_question_type(
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Create a new question type"""
-    # Check if type_code already exists
-    db_question_type = db.query(QuestionType).filter(
-        QuestionType.type_code == question_type.type_code
-    ).first()
-    if db_question_type:
-        raise HTTPException(status_code=400, detail="Question type code already exists")
-    
-    db_question_type = QuestionType(**question_type.dict())
-    db.add(db_question_type)
-    db.commit()
-    db.refresh(db_question_type)
-    return db_question_type
+    """Question types are immutable system definitions."""
+    _immutable_question_types()
 
 
 @router.get("/{question_type_id}", response_model=QuestionTypeResponse)
@@ -393,18 +394,8 @@ async def update_question_type(
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Update a question type"""
-    db_question_type = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
-    if not db_question_type:
-        raise HTTPException(status_code=404, detail="Question type not found")
-    
-    update_data = question_type_update.dict(exclude_unset=True)
-    for key, value in update_data.items():
-        setattr(db_question_type, key, value)
-    
-    db.commit()
-    db.refresh(db_question_type)
-    return db_question_type
+    """Question types are immutable system definitions."""
+    _immutable_question_types()
 
 
 @router.delete("/{question_type_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -413,21 +404,5 @@ async def delete_question_type(
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Delete a question type"""
-    db_question_type = db.query(QuestionType).filter(QuestionType.id == question_type_id).first()
-    if not db_question_type:
-        raise HTTPException(status_code=404, detail="Question type not found")
-    
-    # Check if there are questions using this type
-    from app.models.question import Question
-    question_count = db.query(Question).filter(Question.question_type == question_type_id).count()
-    if question_count > 0:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot delete question type: {question_count} questions are using this type"
-        )
-    
-    db.delete(db_question_type)
-    db.commit()
-    return None
-
+    """Question types are immutable system definitions."""
+    _immutable_question_types()

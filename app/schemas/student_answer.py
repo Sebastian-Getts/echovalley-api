@@ -3,9 +3,13 @@ Student Answer schemas
 """
 from typing import Optional
 from datetime import datetime
+from enum import Enum
 from pydantic import BaseModel
 
-from app.models.student_answer import AnswerStatus
+
+class AnswerStatus(str, Enum):
+    SUBMITTED = "submitted"
+    GRADED = "graded"
 
 
 class StudentAnswerBase(BaseModel):
@@ -28,6 +32,13 @@ class StudentAnswerUpdate(BaseModel):
     grade: Optional[str] = None
     feedback: Optional[str] = None
     status: Optional[AnswerStatus] = None
+
+
+class ManualScoreRequest(BaseModel):
+    """Teacher-entered score for an uploaded answer recording."""
+    score: float
+    max_score: float
+    feedback: Optional[str] = None
 
 
 class StudentAnswerResponse(StudentAnswerBase):
@@ -57,8 +68,6 @@ class StudentAnswerListResponse(BaseModel):
     """Schema for listing student answers with pagination"""
     total: int
     items: list[StudentAnswerResponse]
-
-
 
 
 

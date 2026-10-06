@@ -9,6 +9,8 @@ from app.repositories.base_repository import BaseRepository
 from app.models.answer_record import AnswerRecord
 from app.models.student import StudentUser
 from app.models.question import Question
+from app.models.practice_session import PracticeSession
+from app.models.exam_paper import ExamPaper
 
 
 class AnswerRecordRepository(BaseRepository[AnswerRecord]):
@@ -35,11 +37,17 @@ class AnswerRecordRepository(BaseRepository[AnswerRecord]):
         query = self.db.query(
             AnswerRecord,
             StudentUser,
-            Question
+            Question,
+            PracticeSession,
+            ExamPaper,
         ).join(
             StudentUser, AnswerRecord.user_id == StudentUser.id
         ).join(
             Question, AnswerRecord.question_id == Question.id
+        ).join(
+            PracticeSession, AnswerRecord.session_id == PracticeSession.id
+        ).outerjoin(
+            ExamPaper, PracticeSession.exam_paper_id == ExamPaper.id
         )
 
         # Apply filters
@@ -62,9 +70,10 @@ class AnswerRecordRepository(BaseRepository[AnswerRecord]):
             ]
             conditions.append(or_(*search_conditions))
 
-        # Mode filter - need to check practice_sessions table
-        # For now, we'll skip this as it requires joining practice_sessions
-        # TODO: Implement mode filter when practice_sessions is available
+        if mode == "practice":
+            conditions.append(PracticeSession.mode == 1)
+        elif mode == "exam":
+            conditions.append(PracticeSession.mode == 0)
 
         # Question type filter
         type_map = {
@@ -88,7 +97,7 @@ class AnswerRecordRepository(BaseRepository[AnswerRecord]):
         # Format results with enriched data
         import json
         items = []
-        for answer_record, student, question in results:
+        for answer_record, student, question, session, exam_paper in results:
             # Parse answer_detail and score_detail
             # answer_detail is a JSON array: [{audio_url, duration}, ...]
             audio_url = None
@@ -160,15 +169,17 @@ class AnswerRecordRepository(BaseRepository[AnswerRecord]):
                 "student_class": f"{grade_display}({student.grade}班)" if grade_display and student.grade else None,
                 "question_title": question.title,
                 "question_type": question_type_str,
-                "score": float(score) if score else None,
-                "max_score": float(max_score) if max_score else None,
+                "mode": "exam" if session.mode == 0 else "practice",
+                "exam_paper_id": session.exam_paper_id,
+                "exam_paper_title": exam_paper.name if exam_paper else None,
+                "score": float(score) if score is not None else None,
+                "max_score": float(max_score) if max_score is not None else None,
                 "grade": grade_str,
                 "audio_url": audio_urls[0] if audio_urls else None,
                 "audio_urls": audio_urls,  # All audio URLs for this answer
-                "status": "submitted",  # Default status
+                "status": "graded" if score is not None else "submitted",
                 "submitted_at": answer_record.created_at.isoformat() if answer_record.created_at else None
             }
             items.append(item)
 
         return items, total
-

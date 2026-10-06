@@ -9,8 +9,30 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.core.response import ApiResponse, ApiPaginatedResponse
 from app.services.answer_record_service import AnswerRecordService
+from app.schemas.student_answer import ManualScoreRequest
+from app.core.exceptions import NotFoundException, BadRequestException
 
 router = APIRouter()
+
+
+@router.put("/{record_id}/score", response_model=ApiResponse[dict])
+async def score_student_answer(
+    record_id: int,
+    score_data: ManualScoreRequest,
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """教师人工评分；自动评分方案确定前的唯一评分写入口。"""
+    try:
+        result = AnswerRecordService(db).score_answer_record(
+            record_id=record_id,
+            score=score_data.score,
+            max_score=score_data.max_score,
+            feedback=score_data.feedback,
+        )
+        return ApiResponse(code=200, message="评分已保存", data=result)
+    except (NotFoundException, BadRequestException) as exc:
+        return ApiResponse(code=exc.code, message=exc.message, data=None)
 
 
 @router.get("/", response_model=ApiPaginatedResponse[dict])

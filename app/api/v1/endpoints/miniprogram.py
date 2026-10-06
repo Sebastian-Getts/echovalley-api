@@ -316,6 +316,163 @@ async def get_exam_list(
     return result
 
 
+def _exam_question_payload(db: Session, paper: ExamPaper) -> List[dict]:
+    """Return the fixed four exam sections in their configured order."""
+    rows = db.query(PaperQuestion, Question).join(
+        Question, Question.id == PaperQuestion.question_id
+    ).filter(
+        PaperQuestion.paper_id == paper.id,
+        Question.is_active.is_(True),
+    ).order_by(
+        PaperQuestion.section,
+        PaperQuestion.order_num,
+        PaperQuestion.id,
+    ).all()
+    return [
+        {
+            "question_id": question.id,
+            "title": question.title,
+            "question_type": paper_question.question_type,
+            "section": paper_question.section,
+            "order_num": paper_question.order_num,
+            "max_score": float(paper_question.max_score),
+        }
+        for paper_question, question in rows
+    ]
+
+
+@router.get("/exam/detail/{exam_id}")
+async def get_exam_detail(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Return the student-facing exam summary and its fixed four sections."""
+    paper = db.query(ExamPaper).filter(
+        ExamPaper.id == exam_id,
+        ExamPaper.is_active.is_(True),
+    ).first()
+    if not paper:
+        raise HTTPException(status_code=404, detail="Exam paper not found")
+
+    questions = _exam_question_payload(db, paper)
+    if len(questions) != 4 or {item["question_type"] for item in questions} != {1, 2, 3, 4}:
+        raise HTTPException(status_code=400, detail="Exam paper must contain exactly one question of each fixed type")
+
+    return {
+        "id": paper.id,
+        "title": paper.name,
+        "description": paper.description,
+        "time_limit": paper.time_limit,
+        "total_score": paper.total_score,
+        "questions": questions,
+    }
+
+
+@router.post("/exam/{exam_id}/session")
+async def start_exam_session(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Create or resume the student's active session for one exam paper."""
+    paper = db.query(ExamPaper).filter(
+        ExamPaper.id == exam_id,
+        ExamPaper.is_active.is_(True),
+    ).first()
+    if not paper:
+        raise HTTPException(status_code=404, detail="Exam paper not found")
+
+    questions = _exam_question_payload(db, paper)
+    if len(questions) != 4 or {item["question_type"] for item in questions} != {1, 2, 3, 4}:
+        raise HTTPException(status_code=400, detail="Exam paper resources are incomplete")
+
+    session = db.query(PracticeSession).filter(
+        PracticeSession.user_id == current_student.id,
+        PracticeSession.mode == 0,
+        PracticeSession.exam_paper_id == exam_id,
+        PracticeSession.status == 0,
+    ).order_by(PracticeSession.id.desc()).first()
+    if not session:
+        session = PracticeSession(
+            user_id=current_student.id,
+            mode=0,
+            exam_paper_id=exam_id,
+            status=0,
+        )
+        db.add(session)
+        db.commit()
+        db.refresh(session)
+
+    answer_counts = {}
+    for record in db.query(AnswerRecord).filter(AnswerRecord.session_id == session.id).all():
+        count = 0
+        if record.answer_detail:
+            try:
+                answers = json.loads(record.answer_detail)
+                count = len(answers) if isinstance(answers, list) else 1
+            except (json.JSONDecodeError, TypeError):
+                count = 0
+        answer_counts[record.question_id] = max(
+            answer_counts.get(record.question_id, 0), count
+        )
+    return {
+        "session_id": session.id,
+        "status": session.status,
+        "answer_counts": answer_counts,
+    }
+
+
+@router.post("/exam/{exam_id}/complete")
+async def complete_exam_session(
+    exam_id: int,
+    session_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Complete an exam only after every fixed sub-answer has been submitted."""
+    session = db.query(PracticeSession).filter(
+        PracticeSession.id == session_id,
+        PracticeSession.user_id == current_student.id,
+        PracticeSession.mode == 0,
+        PracticeSession.exam_paper_id == exam_id,
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Exam session not found")
+    if session.status == 1:
+        return {"status": "completed", "session_id": session.id}
+
+    expected_counts = {1: 1, 2: 6, 3: 4, 4: 3}
+    paper_questions = _exam_question_payload(db, session.exam_paper)
+    records = {
+        record.question_id: record
+        for record in db.query(AnswerRecord).filter(AnswerRecord.session_id == session.id).all()
+    }
+    incomplete = []
+    for item in paper_questions:
+        record = records.get(item["question_id"])
+        answer_count = 0
+        if record and record.answer_detail:
+            try:
+                answers = json.loads(record.answer_detail)
+                answer_count = len(answers) if isinstance(answers, list) else 1
+            except (json.JSONDecodeError, TypeError):
+                answer_count = 0
+        required = expected_counts[item["question_type"]]
+        if answer_count < required:
+            incomplete.append({
+                "question_id": item["question_id"],
+                "required": required,
+                "submitted": answer_count,
+            })
+    if incomplete:
+        raise HTTPException(status_code=400, detail={"message": "Exam answers are incomplete", "items": incomplete})
+
+    session.status = 1
+    db.commit()
+    return {"status": "completed", "session_id": session.id}
+
+
 @router.get("/exam/questions", response_model=List[QuestionResponse])
 async def get_exam_questions(
     exam_id: Optional[int] = None,
@@ -692,7 +849,7 @@ async def get_presigned_audio_url(
     This endpoint allows miniprogram to get temporary access to audio files
     without requiring HTTP authentication headers (which InnerAudioContext cannot send).
 
-    - If the URL is from our MinIO bucket, returns the original URL (bucket is publicly accessible)
+    - If the URL is from our MinIO bucket, returns a temporary signed URL
     - If the URL is external (not MinIO), returns the original URL unchanged
     """
     try:
@@ -702,11 +859,13 @@ async def get_presigned_audio_url(
         parsed = storage.parse_object_from_public_url(request.url)
 
         if parsed:
-            # It's a MinIO URL - return the original URL since bucket is publicly accessible
+            # Buckets are private in development and production. InnerAudioContext
+            # cannot attach an Authorization header, so give it a short-lived URL.
+            _, object_name = parsed
             return {
-                "url": request.url,
-                "expires_in": 0,
-                "type": "original"
+                "url": storage.generate_presigned_url(object_name),
+                "expires_in": 3600,
+                "type": "presigned"
             }
         else:
             # Not a MinIO URL - return original URL (for external URLs like example.com)

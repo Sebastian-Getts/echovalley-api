@@ -12,6 +12,7 @@ from app.repositories.question_repository import QuestionRepository
 from app.core.exceptions import NotFoundException, BadRequestException
 from app.services.tts_factory import get_tts_service
 from app.services.storage_service import StorageService
+from app.domain.question_rules import ID_TO_TYPE, resolve_question_type, validate_question_content
 
 
 class QuestionService:
@@ -129,13 +130,7 @@ class QuestionService:
         usage_type = mode_map.get(question_data.get("mode"), 0)
 
         # Convert type string to question_type
-        type_map = {
-            "imitation": 1,
-            "listening": 2,
-            "answering": 3,
-            "retelling": 4
-        }
-        question_type = type_map.get(question_data.get("type"), 1)
+        question_type = resolve_question_type(question_data.get("type", ""))
 
         # Get difficulty (1-5 integer) directly from request
         # Support both 0-1 float (for backward compatibility) and 1-5 integer
@@ -192,6 +187,8 @@ class QuestionService:
                         ]
                     }
                 ]
+
+        validate_question_content(question_type, content_json)
 
         mapped_data = {
             "title": question_data["title"],
@@ -457,8 +454,12 @@ class QuestionService:
             mapped_data["usage_type"] = mode_map.get(question_data["mode"], 0)
 
         if "type" in question_data:
-            type_map = {"imitation": 1, "listening": 2, "answering": 3, "retelling": 4}
-            mapped_data["question_type"] = type_map.get(question_data["type"], 1)
+            requested_question_type = resolve_question_type(question_data["type"])
+            if requested_question_type != original_question_type:
+                current_type = ID_TO_TYPE.get(original_question_type, str(original_question_type))
+                raise BadRequestException(
+                    f"已创建题目的题型不可修改（当前题型：{current_type}）"
+                )
 
         if "difficulty" in question_data:
             difficulty_value = question_data["difficulty"]
@@ -474,6 +475,7 @@ class QuestionService:
         # Check if content_json is being updated
         if "content_json" in question_data:
             new_content_json = question_data["content_json"]
+            validate_question_content(original_question_type, new_content_json)
             mapped_data["content_json"] = new_content_json
             
             # Check if text content has changed
@@ -537,4 +539,3 @@ class QuestionService:
         """Delete a question"""
         if not self.repository.delete(question_id):
             raise NotFoundException("题目不存在")
-
