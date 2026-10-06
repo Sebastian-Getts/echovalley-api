@@ -1,6 +1,6 @@
-# EchoValley API 配置文件
-# 使用说明：复制此文件为 config.yaml 并修改配置
-# cp config.yaml.example config.yaml
+# EchoValley API 旧版单文件配置示例。
+# 新部署请使用 config/base.yaml + config/<APP_ENV>.yaml，并将密钥放入
+# .env.<APP_ENV> 或进程环境变量。详见 ENVIRONMENTS.md。
 
 # 应用基础配置
 app:

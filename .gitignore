@@ -35,6 +35,9 @@ ENV/
 
 # Environment variables (deprecated, use config.yaml)
 .env
+.env.development
+.env.production
+.env.testing
 .env.local
 .env.*.local
 # Keep .env.example for reference
