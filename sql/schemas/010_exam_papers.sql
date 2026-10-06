@@ -26,8 +26,8 @@ CREATE INDEX idx_exam_papers_created_at ON t_exam_papers(created_at);
 -- id: 试卷ID
 -- name: 试卷名称
 -- description: 试卷描述
--- section_config: 各题型配置（JSON格式，包含4种题型的题数、分值等配置）
---  示例格式: {"section1": {"count": 1, "score": 20}, "section2": {"count": 3, "score": 15}, ...}
+-- section_config: 各题型配置（JSON格式，仅含题数；题型分值由 app/core/constants.py 全局常量决定）
+--  示例格式: {"section1": {"count": 1}, "section2": {"count": 1}, "section3": {"count": 1}, "section4": {"count": 1}}
 -- time_limit: 时间限制（秒），默认1200秒（20分钟）
 -- total_score: 试卷总分，默认100分
 -- is_active: 是否启用（是否对学生可见）

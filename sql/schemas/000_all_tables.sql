@@ -27,6 +27,9 @@ SOURCE 011_paper_questions.sql;
 -- 7. 练习会话表
 SOURCE 012_practice_sessions.sql;
 
+-- 7.1 练习会话表 - 评分字段扩展（在 012 之后执行，依赖基础表存在）
+SOURCE 013_add_grading_fields.sql;
+
 -- 8. 作答记录表
 SOURCE 009_student_answers.sql;
 
