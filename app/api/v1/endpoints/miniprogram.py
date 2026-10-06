@@ -473,6 +473,29 @@ async def complete_exam_session(
     return {"status": "completed", "session_id": session.id}
 
 
+@router.get("/exam/{exam_id}/result")
+async def get_exam_result(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    current_student: StudentUser = Depends(get_current_student),
+):
+    """Return the student's view of an exam paper's scoring status.
+
+    * grading_status in {0, 1, 2, 4}: total_score is null. The miniprogram
+      shows "等待评分 / 评分中 / 评分完成 / 评分已撤回".
+    * grading_status == 3 (已发布): total_score, paper_total_score, and
+      overall_feedback are returned so the student sees their grade.
+    """
+    from app.services.exam_grading_service import ExamGradingService
+
+    result = ExamGradingService(db).get_student_result(
+        student_id=current_student.id, paper_id=exam_id
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail="Exam session not found")
+    return result
+
+
 @router.get("/exam/questions", response_model=List[QuestionResponse])
 async def get_exam_questions(
     exam_id: Optional[int] = None,
