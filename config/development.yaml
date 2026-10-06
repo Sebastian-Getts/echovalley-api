@@ -1,0 +1,19 @@
+app:
+  environment: "development"
+  debug: true
+  init_mock_data: true
+
+database:
+  # Password-bearing URLs should be supplied by .env.development or the shell.
+  url: "mysql+pymysql://echovalley_dev:password@127.0.0.1:13306/echovalley_dev?charset=utf8mb4"
+
+cors:
+  origins:
+    - "http://localhost:3000"
+    - "http://localhost:8001"
+
+minio:
+  endpoint: "127.0.0.1:19000"
+  secure: false
+  bucket_name: "echovalley-dev"
+

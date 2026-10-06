@@ -1,0 +1,17 @@
+app:
+  environment: "production"
+  debug: false
+  init_mock_data: false
+
+database:
+  # Override with a secret DATABASE_URL in the deployment environment.
+  url: "mysql+pymysql://echovalley_prod:password@127.0.0.1:3306/echovalley_prod?charset=utf8mb4"
+
+cors:
+  origins: []
+
+minio:
+  endpoint: "127.0.0.1:9000"
+  secure: false
+  bucket_name: "echovalley-prod"
+

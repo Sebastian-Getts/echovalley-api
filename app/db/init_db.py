@@ -24,7 +24,7 @@ def execute_sql_file(db: Session, file_path: Path, replace_passwords: bool = Fal
     
     if is_sqlite:
         print("ERROR: SQLite detected! MySQL-specific SQL cannot be executed.")
-        print(f"Current DATABASE_URL: {settings.DATABASE_URL}")
+        print(f"Current DATABASE_URL: {settings.safe_database_url}")
         raise ValueError("Cannot execute MySQL SQL on SQLite database")
     
     with open(file_path, 'r', encoding='utf-8') as f:
@@ -171,6 +171,7 @@ def execute_sql_file(db: Session, file_path: Path, replace_passwords: bool = Fal
                 # Ignore errors for INSERT IGNORE statements (duplicate key errors)
                 error_str = str(e)
                 is_duplicate = "Duplicate entry" in error_str or "already exists" in error_str.lower()
+                is_duplicate_index = "Duplicate key name" in error_str
                 is_ignore_insert = "IGNORE" in statement.upper()
                 
                 if is_duplicate and is_ignore_insert:
@@ -178,6 +179,9 @@ def execute_sql_file(db: Session, file_path: Path, replace_passwords: bool = Fal
                     ignored_rows += 1
                 elif "Table" in error_str and "already exists" in error_str.lower():
                     # Table already exists, this is OK
+                    pass
+                elif is_duplicate_index and statement.upper().startswith("CREATE INDEX"):
+                    # Schema scripts are intentionally rerunnable.
                     pass
                 else:
                     # Print unexpected errors
@@ -238,14 +242,14 @@ def init_db(db: Session, load_mock_data: bool = True):
                 db_type = "postgresql"
             
             print(f"Database type detected: {db_type}")
-            print(f"Database URL: {settings.DATABASE_URL}")
+            print(f"Database URL: {settings.safe_database_url}")
             
             # Verify it's MySQL (not SQLite)
             if db_type == "sqlite":
                 print("=" * 60)
                 print("ERROR: SQLite detected, but MySQL is required!")
                 print("Please set database.url to MySQL in config.yaml")
-                print(f"Current DATABASE_URL: {settings.DATABASE_URL}")
+                print(f"Current DATABASE_URL: {settings.safe_database_url}")
                 print("=" * 60)
                 raise ValueError("SQLite database detected, MySQL required for mock data")
             
@@ -254,7 +258,7 @@ def init_db(db: Session, load_mock_data: bool = True):
                 
         except Exception as e:
             print(f"ERROR: Cannot connect to database: {e}")
-            print(f"Please check DATABASE_URL: {settings.DATABASE_URL}")
+            print(f"Please check DATABASE_URL: {settings.safe_database_url}")
             raise
         
         # Create all tables using SQLAlchemy (for compatibility)
@@ -371,4 +375,3 @@ if __name__ == "__main__":
         init_db(db, load_mock_data=load_mock)
     finally:
         db.close()
-

@@ -1,0 +1,14 @@
+app:
+  name: "EchoValley API"
+  version: "0.1.0"
+
+jwt:
+  algorithm: "HS256"
+  access_token_expire_minutes: 30
+
+tts:
+  provider: "minimax"
+
+minio:
+  region: "us-east-1"
+

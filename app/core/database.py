@@ -15,7 +15,7 @@ is_mysql = "mysql" in db_url_lower or "mariadb" in db_url_lower
 
 if is_sqlite:
     warnings.warn(
-        f"WARNING: SQLite detected in DATABASE_URL: {settings.DATABASE_URL}\n"
+        f"WARNING: SQLite detected in DATABASE_URL: {settings.safe_database_url}\n"
         "Mock data requires MySQL. Please set database.url to MySQL in config.yaml.",
         UserWarning
     )
@@ -33,6 +33,11 @@ engine = create_engine(
     settings.DATABASE_URL,
     connect_args=connect_args,
     echo=settings.DEBUG,
+    # SSH tunnels and managed databases can drop idle TCP connections. Validate
+    # a pooled connection before handing it to a request and periodically
+    # recycle it so a restored tunnel does not require an API restart.
+    pool_pre_ping=True,
+    pool_recycle=900 if is_mysql else -1,
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -47,4 +52,3 @@ def get_db():
         yield db
     finally:
         db.close()
-

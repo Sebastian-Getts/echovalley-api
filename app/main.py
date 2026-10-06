@@ -7,6 +7,7 @@ import logging
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
+from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -28,6 +29,29 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+SENSITIVE_LOG_KEYS = {
+    "authorization",
+    "cookie",
+    "set-cookie",
+    "password",
+    "access_token",
+    "refresh_token",
+    "access_key_id",
+    "access_key_secret",
+}
+
+
+def redact_for_log(value):
+    """Recursively mask credentials before debug payloads are serialized."""
+    if isinstance(value, dict):
+        return {
+            key: "***" if key.lower() in SENSITIVE_LOG_KEYS else redact_for_log(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_for_log(item) for item in value]
+    return value
+
 
 class DebugLoggingMiddleware(BaseHTTPMiddleware):
     """Middleware to log request and response details for debugging"""
@@ -42,14 +66,14 @@ class DebugLoggingMiddleware(BaseHTTPMiddleware):
         # 记录请求信息
         logger.debug("=" * 80)
         logger.debug(f"[REQUEST] {request.method} {request.url.path}")
-        logger.debug(f"[REQUEST] Query params: {dict(request.query_params)}")
-        logger.debug(f"[REQUEST] Headers: {dict(request.headers)}")
+        logger.debug(f"[REQUEST] Query params: {redact_for_log(dict(request.query_params))}")
+        logger.debug(f"[REQUEST] Headers: {redact_for_log(dict(request.headers))}")
         
         # 记录请求体（如果是JSON）
         if body:
             try:
                 body_json = json.loads(body.decode('utf-8'))
-                logger.debug(f"[REQUEST] Body: {json.dumps(body_json, ensure_ascii=False, indent=2)}")
+                logger.debug(f"[REQUEST] Body: {json.dumps(redact_for_log(body_json), ensure_ascii=False, indent=2)}")
             except (json.JSONDecodeError, UnicodeDecodeError):
                 logger.debug(f"[REQUEST] Body: <binary or non-json data, length={len(body)}>")
         
@@ -76,13 +100,13 @@ class DebugLoggingMiddleware(BaseHTTPMiddleware):
         
         # 记录响应信息
         logger.debug(f"[RESPONSE] Status: {response.status_code}")
-        logger.debug(f"[RESPONSE] Headers: {dict(response.headers)}")
+        logger.debug(f"[RESPONSE] Headers: {redact_for_log(dict(response.headers))}")
         
         # 记录响应体（如果是JSON）
         if response_body:
             try:
                 response_json = json.loads(response_body.decode('utf-8'))
-                logger.debug(f"[RESPONSE] Body: {json.dumps(response_json, ensure_ascii=False, indent=2)}")
+                logger.debug(f"[RESPONSE] Body: {json.dumps(redact_for_log(response_json), ensure_ascii=False, indent=2)}")
             except (json.JSONDecodeError, UnicodeDecodeError):
                 logger.debug(f"[RESPONSE] Body: <binary or non-json data, length={len(response_body)}>")
         
@@ -127,15 +151,18 @@ app.include_router(api_router, prefix="/api/v1")
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize database on startup"""
+    """Validate the runtime and, only in explicit init mode, initialize data."""
     import os
 
     # 获取启动模式（从 run.py 传递的环境变量）
     startup_mode = os.getenv("STARTUP_MODE", "start")  # 默认为 start
+    settings.validate_runtime(startup_mode)
 
     print("=" * 60)
-    print(f"Starting database initialization...")
-    print(f"Database URL: {settings.DATABASE_URL}")
+    print("Starting database startup check...")
+    print(f"Environment: {settings.APP_ENV}")
+    print(f"Database URL: {settings.safe_database_url}")
+    print(f"MinIO: {settings.MINIO_ENDPOINT}/{settings.MINIO_BUCKET_NAME}")
     print(f"Startup Mode: {startup_mode}")
 
     # Check database type
@@ -159,11 +186,17 @@ async def startup_event():
 
     db = SessionLocal()
     try:
-        # 根据 startup_mode 决定是否加载 mock 数据
-        load_mock_data = (startup_mode == "init")
-        init_db(db, load_mock_data=load_mock_data)
+        if startup_mode == "init":
+            # Schema/data changes must be an explicit operator action. Normal
+            # application startup is deliberately read-only with respect to
+            # database structure and seed data.
+            init_db(db, load_mock_data=True)
+            result_message = "Database initialization completed successfully!"
+        else:
+            db.execute(text("SELECT 1"))
+            result_message = "Database connection verified; schema initialization skipped."
         print("=" * 60)
-        print("Database initialization completed successfully!")
+        print(result_message)
         print("=" * 60)
     except Exception as e:
         print("=" * 60)
@@ -190,7 +223,10 @@ async def root():
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
-    return {"status": "healthy"}
+    return {
+        "status": "healthy",
+        "environment": settings.APP_ENV,
+    }
 
 
 if __name__ == "__main__":
@@ -199,9 +235,6 @@ if __name__ == "__main__":
     uvicorn.run(
         "app.main:app",
         host="0.0.0.0",
-        port=8000,
+        port=8001,
         reload=settings.DEBUG,
     )
-
-
-
