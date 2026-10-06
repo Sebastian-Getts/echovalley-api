@@ -8,7 +8,9 @@ from decimal import Decimal
 from app.repositories.exam_paper_repository import ExamPaperRepository
 from app.repositories.paper_question_repository import PaperQuestionRepository
 from app.repositories.question_repository import QuestionRepository
+from app.core.constants import QUESTION_TYPE_MAX_SCORE, PAPER_TOTAL_SCORE
 from app.core.exceptions import NotFoundException, BadRequestException
+from app.models.exam_paper import ExamPaper
 
 
 class ExamPaperService:
@@ -21,50 +23,49 @@ class ExamPaperService:
         self.db = db
 
     def create_exam_paper(self, exam_paper_data: Dict[str, Any], created_by: Optional[int] = None) -> Dict[str, Any]:
-        """Create a new exam paper"""
-        # Validate section_config
+        """Create a new exam paper.
+
+        Section scores are fixed by the zhongkao oral exam specification and
+        defined in app.core.constants.QUESTION_TYPE_MAX_SCORE, so callers no
+        longer pass ``total_score`` or per-section ``score``. ``section_config``
+        is reduced to ``{sectionN: {count: N}}`` for each section that the
+        paper uses.
+        """
         section_config = exam_paper_data.get("section_config")
         if not section_config or not isinstance(section_config, dict):
             raise BadRequestException("section_config 必须是有效的JSON对象")
 
-        # Validate total_score matches sum of section scores
-        total_score = exam_paper_data.get("total_score", 100)
-        calculated_total = 0
+        normalized_section_config: Dict[str, Dict[str, int]] = {}
         for section_key in ["section1", "section2", "section3", "section4"]:
-            if section_key in section_config:
-                section_data = section_config[section_key]
-                if isinstance(section_data, dict) and "score" in section_data:
-                    calculated_total += section_data["score"]
+            if section_key not in section_config:
+                continue
+            section_data = section_config[section_key]
+            if not isinstance(section_data, dict):
+                raise BadRequestException(f"{section_key} 必须是对象")
+            if "score" in section_data:
+                raise BadRequestException(
+                    f"{section_key} 不接受 score 字段；题型分值由后端常量决定，仅保留 count"
+                )
+            if "count" not in section_data:
+                raise BadRequestException(f"{section_key} 必须包含 count 字段")
+            count = section_data["count"]
+            if not isinstance(count, int) or count < 0:
+                raise BadRequestException(f"{section_key}.count 必须是非负整数")
+            normalized_section_config[section_key] = {"count": count}
 
-        if calculated_total != total_score:
-            raise BadRequestException(f"各题型分值之和（{calculated_total}）与试卷总分（{total_score}）不一致")
-
-        # Create exam paper
         paper_data = {
             "name": exam_paper_data["name"],
             "description": exam_paper_data.get("description"),
-            "section_config": section_config,
+            "section_config": normalized_section_config,
             "time_limit": exam_paper_data.get("time_limit", 1200),
-            "total_score": total_score,
+            "total_score": int(PAPER_TOTAL_SCORE),
             "is_active": True,
             "created_by": created_by
         }
 
         exam_paper = self.exam_paper_repository.create(paper_data)
 
-        # Format response
-        return {
-            "id": exam_paper.id,
-            "name": exam_paper.name,
-            "description": exam_paper.description,
-            "section_config": exam_paper.section_config,
-            "time_limit": exam_paper.time_limit,
-            "total_score": exam_paper.total_score,
-            "is_active": exam_paper.is_active,
-            "created_by": exam_paper.created_by,
-            "created_at": exam_paper.created_at.isoformat() if exam_paper.created_at else None,
-            "updated_at": exam_paper.updated_at.isoformat() if exam_paper.updated_at else None
-        }
+        return self._format_exam_paper(exam_paper)
 
     def get_exam_papers(
         self,
@@ -104,6 +105,21 @@ class ExamPaperService:
         return {
             "total": total,
             "items": formatted_items
+        }
+
+    def _format_exam_paper(self, exam_paper: ExamPaper) -> Dict[str, Any]:
+        """Build the response dict for a single exam paper."""
+        return {
+            "id": exam_paper.id,
+            "name": exam_paper.name,
+            "description": exam_paper.description,
+            "section_config": exam_paper.section_config,
+            "time_limit": exam_paper.time_limit,
+            "total_score": exam_paper.total_score,
+            "is_active": exam_paper.is_active,
+            "created_by": exam_paper.created_by,
+            "created_at": exam_paper.created_at.isoformat() if exam_paper.created_at else None,
+            "updated_at": exam_paper.updated_at.isoformat() if exam_paper.updated_at else None
         }
 
     def get_exam_paper(self, paper_id: int) -> Dict[str, Any]:
@@ -150,7 +166,13 @@ class ExamPaperService:
         }
 
     def create_paper_question(self, paper_question_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Create a paper question relationship"""
+        """Create a paper question relationship.
+
+        ``max_score`` is fixed per question type by the zhongkao oral exam
+        specification and read from app.core.constants.QUESTION_TYPE_MAX_SCORE.
+        Callers may still pass ``max_score`` for backwards compatibility, but
+        the value is ignored.
+        """
         # Validate paper exists
         paper = self.exam_paper_repository.get(paper_question_data["paper_id"])
         if not paper:
@@ -166,6 +188,9 @@ class ExamPaperService:
         if question.question_type != expected_question_type:
             raise BadRequestException(f"题目题型（{question.question_type}）与指定的题型（{expected_question_type}）不匹配")
 
+        if expected_question_type not in QUESTION_TYPE_MAX_SCORE:
+            raise BadRequestException(f"未知题型: {expected_question_type}")
+
         # Create paper question
         pq_data = {
             "paper_id": paper_question_data["paper_id"],
@@ -173,7 +198,7 @@ class ExamPaperService:
             "question_type": paper_question_data["question_type"],
             "section": paper_question_data["section"],
             "order_num": paper_question_data["order_num"],
-            "max_score": Decimal(str(paper_question_data["max_score"]))
+            "max_score": Decimal(str(QUESTION_TYPE_MAX_SCORE[expected_question_type]))
         }
 
         paper_question = self.paper_question_repository.create(pq_data)

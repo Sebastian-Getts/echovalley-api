@@ -11,7 +11,10 @@ def _seed_exam(db_session):
     student = StudentUser(student_id="2026001", password_hash="test", real_name="测试学生")
     paper = ExamPaper(
         name="固定四类模拟卷",
-        section_config={},
+        section_config={
+            f"section{index}": {"count": 1}
+            for index in range(1, 5)
+        },
         time_limit=1200,
         total_score=70,
         is_active=True,

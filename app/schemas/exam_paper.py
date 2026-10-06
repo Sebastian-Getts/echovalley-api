@@ -7,12 +7,18 @@ from pydantic import BaseModel, field_validator
 
 
 class ExamPaperCreate(BaseModel):
-    """Schema for creating an exam paper"""
+    """Schema for creating an exam paper.
+
+    Per-section scores are no longer configurable; the API derives them
+    from app.core.constants.QUESTION_TYPE_MAX_SCORE. ``section_config`` is
+    reduced to ``{sectionN: {count: N}}`` for each section the paper uses.
+    ``total_score`` is ignored.
+    """
     name: str
     description: Optional[str] = None
-    section_config: Dict[str, Any]  # 各题型配置（JSON格式）
+    section_config: Dict[str, Any]
     time_limit: int = 1200  # 时间限制（秒），默认1200秒（20分钟）
-    total_score: int = 100  # 试卷总分，默认100分
+    total_score: Optional[int] = None  # ignored — total is fixed to PAPER_TOTAL_SCORE
 
 
 class ExamPaperUpdate(BaseModel):
