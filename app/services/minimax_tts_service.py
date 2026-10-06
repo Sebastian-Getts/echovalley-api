@@ -93,6 +93,8 @@ class TTSService:
         if getattr(settings, "DEBUG", False):
             print(f"[MiniMax TTS] synthesize: voice_id={voice_id!r}, speed={speed}, vol={vol}, pitch={pitch}")
 
+        print(f"[MiniMax TTS] synthesize: voice_id={voice_id!r}, text={text[:50]!r}...")
+
         try:
             response = requests.post(
                 self.base_url,
