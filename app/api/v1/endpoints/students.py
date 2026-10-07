@@ -2,7 +2,7 @@
 Student management endpoints
 """
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, status, File, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -138,21 +138,28 @@ async def delete_student(
 
 @router.post("/batch-import", response_model=ApiResponse[dict])
 async def batch_import_students(
-    file: bytes,
+    file: UploadFile = File(...),
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """批量导入学生"""
-    # TODO: Implement CSV parsing and batch import
-    return ApiResponse(
-        code=200,
-        message="导入成功",
-        data={
-            "success_count": 0,
-            "failed_count": 0,
-            "failed_items": []
-        }
-    )
+    """批量导入学生（CSV：学号,姓名,年级,班级）"""
+    try:
+        content = await file.read()
+        if not content:
+            raise BadRequestException("上传的文件为空")
+        result = StudentService(db).import_students_csv(content)
+        return ApiResponse(
+            code=200,
+            message=(
+                f"导入完成：成功 {result['success_count']} 条，"
+                f"失败 {result['failed_count']} 条"
+            ),
+            data=result,
+        )
+    except BadRequestException as e:
+        return ApiResponse(code=e.code, message=e.message, data=None)
+    except Exception as e:
+        return ApiResponse(code=500, message=f"导入失败: {str(e)}", data=None)
 
 
 @router.get("/export")
@@ -160,12 +167,25 @@ async def export_students(
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=10000),
     grade: Optional[str] = None,
-    class_name: Optional[str] = None,
+    class_name: Optional[str] = Query(None, alias="class"),
     search: Optional[str] = None,
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """导出学生列表"""
-    # TODO: Implement CSV export
+    """导出学生列表为 CSV"""
     from fastapi.responses import Response
-    return Response(content="", media_type="text/csv")
+
+    csv_text = StudentService(db).export_students_csv(
+        grade=grade,
+        class_name=class_name,
+        search=search,
+        limit=limit,
+    )
+    filename = "students.csv"
+    return Response(
+        content="\ufeff" + csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        },
+    )

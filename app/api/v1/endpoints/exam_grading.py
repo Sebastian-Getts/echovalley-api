@@ -111,3 +111,30 @@ async def withdraw_session(
         return ApiResponse(code=200, message="已撤回", data=result)
     except (NotFoundException, ConflictException) as exc:
         return ApiResponse(code=exc.code, message=exc.message, data=None)
+
+
+@router.get("/papers/{paper_id}/export")
+async def export_paper_scores(
+    paper_id: int,
+    class_name: str | None = Query(None, alias="class"),
+    current_username: str = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """导出某张试卷的成绩表为 CSV（按班级可选筛选）。"""
+    from fastapi.responses import Response
+
+    try:
+        csv_text = ExamGradingService(db).export_paper_scores_csv(
+            paper_id=paper_id,
+            class_name=class_name,
+        )
+    except NotFoundException as exc:
+        return ApiResponse(code=exc.code, message=exc.message, data=None)
+
+    return Response(
+        content="\ufeff" + csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="paper-{paper_id}-scores.csv"'
+        },
+    )

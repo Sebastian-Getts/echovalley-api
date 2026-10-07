@@ -331,6 +331,90 @@ class ExamGradingService:
             "grading_status": session.grading_status,
         }
 
+    def export_paper_scores_csv(
+        self,
+        paper_id: int,
+        class_name: Optional[str] = None,
+    ) -> str:
+        """Render every submitted session for one paper as a CSV string.
+
+        Columns: 学号, 姓名, 班级, 提交时间, 评分状态, 各题型得分, 总分, 满分, 评语
+
+        Only sessions where the student actually submitted (status == 1) are
+        included, matching the grading page. Unscored papers export with
+        empty score cells rather than zeros so the teacher can tell the
+        difference between "0 分" and "未评分".
+        """
+        import csv
+        import io
+
+        paper = self.db.get(ExamPaper, paper_id)
+        if not paper:
+            raise NotFoundException("试卷不存在")
+
+        listing = self.list_paper_sessions(
+            paper_id=paper_id,
+            skip=0,
+            limit=100000,
+            class_name=class_name,
+        )
+
+        # Fixed section order so every row lines up.
+        section_types = [1, 2, 3, 4]
+        grade_map_reverse = {7: "初一", 8: "初二", 9: "初三"}
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+
+        header = ["学号", "姓名", "班级", "提交时间", "评分状态"]
+        for qt in section_types:
+            header.append(f"{QUESTION_TYPE_NAMES.get(qt, str(qt))}得分")
+        header += ["总分", "试卷满分", "评语"]
+        writer.writerow(header)
+
+        status_labels = {
+            0: "未评分",
+            1: "评分中",
+            2: "评分完成",
+            3: "已发布",
+            4: "已撤回",
+        }
+
+        for item in listing["items"]:
+            session = self.db.get(PracticeSession, item["session_id"])
+            progress = {p["question_type"]: p for p in item["section_progress"]}
+
+            row: List[Any] = [
+                item["student_no"],
+                item["student_name"],
+                item["student_class"] or "",
+                item["submitted_at"] or "",
+                status_labels.get(item["grading_status"], ""),
+            ]
+            for qt in section_types:
+                slot = progress.get(qt)
+                if not slot or not slot.get("graded_required"):
+                    row.append("")  # 未评分留空
+                else:
+                    row.append(slot.get("section_score", 0))
+
+            total = session.total_score if session else None
+            # total_score carries a 0.00 column default; only report it once
+            # grading actually completed (2/3) so an unscored paper does not
+            # look like a legitimate zero.
+            if item["grading_status"] not in (
+                GRADING_STATUS_COMPLETED,
+                GRADING_STATUS_RELEASED,
+            ):
+                row.append("")
+            else:
+                row.append("" if total is None else float(total))
+            row.append(int(PAPER_TOTAL_SCORE))
+            row.append((session.overall_feedback if session else None) or "")
+            writer.writerow(row)
+
+        return buffer.getvalue()
+
     # ---------- helpers ---------------------------------------------------
 
     def _section_progress(self, session_id: int) -> List[Dict[str, Any]]:
