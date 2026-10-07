@@ -1,0 +1,44 @@
+# /etc/systemd/system/echovalley-api-dev.service
+#
+# 开发后端实例：连接 echovalley_dev 数据库 + echovalley-dev bucket，端口 8001。
+# 部署：scp 到 /etc/systemd/system/，然后
+#   systemctl daemon-reload
+#   systemctl enable --now echovalley-api-dev.service
+
+[Unit]
+Description=EchoValley API (development instance)
+Documentation=https://example.com/mwiki
+After=network.target
+
+[Service]
+Type=simple
+User=echovalley
+Group=echovalley
+WorkingDirectory=/opt/echovalley/api
+
+# 通过 --env-file 显式指定 dev 配置；避免 systemd 默认 219 加载 shell 环境。
+Environment=APP_ENV=development
+EnvironmentFile=/etc/echovalley/api-dev.env
+
+ExecStart=/opt/echovalley/api/.venv/bin/python run.py \
+    --mode=start \
+    --host=127.0.0.1 \
+    --port=8001 \
+    --no-reload
+
+Restart=on-failure
+RestartSec=5
+
+# 安全加固
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+# 日志进 journald，由 rsyslog 路由
+StandardOutput=journal
+StandardError=journal
+SyslogLevel=info
+
+[Install]
+WantedBy=multi-user.target

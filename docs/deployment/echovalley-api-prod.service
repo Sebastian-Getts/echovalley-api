@@ -1,0 +1,45 @@
+# /etc/systemd/system/echovalley-api-prod.service
+#
+# 生产后端实例：连接 echovalley_prod 数据库 + echovalley-prod bucket，端口 8002。
+#
+# 启动模式固定为 --mode=start（不允许 init，避免生产库误插入）。
+# 在生产库新库上首次引导时，应当手工跑 sql/schemas/*.sql 或者用 --mode=init --no-mock 临时启动一次建表，然后切回 --mode=start。
+
+[Unit]
+Description=EchoValley API (production instance)
+Documentation=https://example.com/mwiki
+After=network.target
+
+[Service]
+Type=simple
+User=echovalley
+Group=echovalley
+WorkingDirectory=/opt/echovalley/api
+
+Environment=APP_ENV=production
+EnvironmentFile=/etc/echovalley/api-prod.env
+
+ExecStart=/opt/echovalley/api/.venv/bin/python run.py \
+    --mode=start \
+    --host=127.0.0.1 \
+    --port=8002 \
+    --no-reload
+
+Restart=on-failure
+RestartSec=5
+
+# 安全加固（生产更严）
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogLevel=info
+
+[Install]
+WantedBy=multi-user.target

@@ -191,8 +191,15 @@ async def startup_event():
             # Schema/data changes must be an explicit operator action. Normal
             # application startup is deliberately read-only with respect to
             # database structure and seed data.
-            init_db(db, load_mock_data=True)
-            result_message = "Database initialization completed successfully!"
+            # Honor the --no-mock flag (production init creates schema only).
+            load_mock = os.getenv("INIT_MOCK_DATA", "true").lower() not in (
+                "0", "false", "no", "off",
+            )
+            init_db(db, load_mock_data=load_mock)
+            if load_mock:
+                result_message = "Database initialization completed (with mock data)."
+            else:
+                result_message = "Database schema initialized (no mock data)."
         else:
             db.execute(text("SELECT 1"))
             result_message = "Database connection verified; schema initialization skipped."
