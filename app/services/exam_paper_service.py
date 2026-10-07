@@ -8,7 +8,11 @@ from decimal import Decimal
 from app.repositories.exam_paper_repository import ExamPaperRepository
 from app.repositories.paper_question_repository import PaperQuestionRepository
 from app.repositories.question_repository import QuestionRepository
-from app.core.constants import QUESTION_TYPE_MAX_SCORE, PAPER_TOTAL_SCORE
+from app.core.constants import (
+    PAPER_CATEGORIES,
+    QUESTION_TYPE_MAX_SCORE,
+    PAPER_TOTAL_SCORE,
+)
 from app.core.exceptions import NotFoundException, BadRequestException
 from app.models.exam_paper import ExamPaper
 
@@ -56,6 +60,7 @@ class ExamPaperService:
         paper_data = {
             "name": exam_paper_data["name"],
             "description": exam_paper_data.get("description"),
+            "category": self._normalize_category(exam_paper_data.get("category")),
             "section_config": normalized_section_config,
             "time_limit": exam_paper_data.get("time_limit", 1200),
             "total_score": int(PAPER_TOTAL_SCORE),
@@ -66,6 +71,20 @@ class ExamPaperService:
         exam_paper = self.exam_paper_repository.create(paper_data)
 
         return self._format_exam_paper(exam_paper)
+
+    @staticmethod
+    def _normalize_category(value: Optional[str]) -> Optional[str]:
+        """Validate the category against PAPER_CATEGORIES; empty means unset."""
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned:
+            return None
+        if cleaned not in PAPER_CATEGORIES:
+            raise BadRequestException(
+                f"试卷分类无效：{cleaned}；可选值 {', '.join(PAPER_CATEGORIES.keys())}"
+            )
+        return cleaned
 
     def get_exam_papers(
         self,
@@ -93,6 +112,7 @@ class ExamPaperService:
                 "id": paper.id,
                 "name": paper.name,
                 "description": paper.description,
+                "category": paper.category,
                 "section_config": paper.section_config,
                 "time_limit": paper.time_limit,
                 "total_score": paper.total_score,
@@ -113,6 +133,7 @@ class ExamPaperService:
             "id": exam_paper.id,
             "name": exam_paper.name,
             "description": exam_paper.description,
+            "category": exam_paper.category,
             "section_config": exam_paper.section_config,
             "time_limit": exam_paper.time_limit,
             "total_score": exam_paper.total_score,
@@ -155,6 +176,7 @@ class ExamPaperService:
             "id": paper.id,
             "name": paper.name,
             "description": paper.description,
+            "category": paper.category,
             "section_config": paper.section_config,
             "time_limit": paper.time_limit,
             "total_score": paper.total_score,

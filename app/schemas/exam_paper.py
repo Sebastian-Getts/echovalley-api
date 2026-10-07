@@ -13,9 +13,12 @@ class ExamPaperCreate(BaseModel):
     from app.core.constants.QUESTION_TYPE_MAX_SCORE. ``section_config`` is
     reduced to ``{sectionN: {count: N}}`` for each section the paper uses.
     ``total_score`` is ignored.
+
+    ``category`` must be one of app.core.constants.PAPER_CATEGORIES.
     """
     name: str
     description: Optional[str] = None
+    category: Optional[str] = None
     section_config: Dict[str, Any]
     time_limit: int = 1200  # 时间限制（秒），默认1200秒（20分钟）
     total_score: Optional[int] = None  # ignored — total is fixed to PAPER_TOTAL_SCORE
@@ -25,6 +28,7 @@ class ExamPaperUpdate(BaseModel):
     """Schema for updating an exam paper"""
     name: Optional[str] = None
     description: Optional[str] = None
+    category: Optional[str] = None
     section_config: Optional[Dict[str, Any]] = None
     time_limit: Optional[int] = None
     total_score: Optional[int] = None
@@ -36,6 +40,7 @@ class ExamPaperResponse(BaseModel):
     id: int
     name: str
     description: Optional[str] = None
+    category: Optional[str] = None
     section_config: Dict[str, Any]
     time_limit: int
     total_score: int

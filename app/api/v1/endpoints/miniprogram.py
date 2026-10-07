@@ -5,7 +5,7 @@ import json
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends, Header, Query, UploadFile, File
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from pydantic import BaseModel
 from datetime import datetime, timedelta
 
@@ -257,32 +257,32 @@ async def get_exam_categories(
     db: Session = Depends(get_db),
     current_student: StudentUser = Depends(get_current_student),
 ):
-    """Get exam categories for mini-program"""
-    # Since database doesn't have category field, we return fixed categories
-    # In a real scenario, you might want to add a category field to ExamPaper table
-    categories = [
-        {
-            "id": 1,
-            "title": "单元测试",
-            "icon": "📚",
-            "count": db.query(ExamPaper).filter(ExamPaper.is_active.is_(True)).count(),
-            "category_type": "unit_test"
-        },
-        {
-            "id": 2,
-            "title": "阶段测试",
-            "icon": "📊",
-            "count": db.query(ExamPaper).filter(ExamPaper.is_active.is_(True)).count(),
-            "category_type": "stage_test"
-        },
-        {
-            "id": 3,
-            "title": "综合模拟",
-            "icon": "🎯",
-            "count": db.query(ExamPaper).filter(ExamPaper.is_active.is_(True)).count(),
-            "category_type": "mock_exam"
-        }
-    ]
+    """Get exam categories for mini-program.
+
+    Categories now live on t_exam_papers.category, so the counts here are
+    per-category rather than a single global count. Categories with zero
+    active papers are still returned (so the UI shows the section), but the
+    count reflects reality.
+    """
+    from app.core.constants import PAPER_CATEGORIES, PAPER_CATEGORY_ORDER
+
+    counts = dict(
+        db.query(ExamPaper.category, func.count(ExamPaper.id))
+        .filter(ExamPaper.is_active.is_(True))
+        .group_by(ExamPaper.category)
+        .all()
+    )
+
+    categories = []
+    for index, category_type in enumerate(PAPER_CATEGORY_ORDER, start=1):
+        meta = PAPER_CATEGORIES[category_type]
+        categories.append({
+            "id": index,
+            "title": meta["title"],
+            "icon": meta["icon"],
+            "count": int(counts.get(category_type, 0)),
+            "category_type": category_type,
+        })
     return categories
 
 
@@ -295,24 +295,35 @@ async def get_exam_list(
     db: Session = Depends(get_db),
     current_student: StudentUser = Depends(get_current_student),
 ):
-    """Get exam list for mini-program"""
+    """Get exam list for mini-program, filtered by real category."""
+    from app.core.constants import PAPER_CATEGORIES, PAPER_CATEGORY_ORDER
+
     query = db.query(ExamPaper).filter(ExamPaper.is_active.is_(True))
-    
-    # Note: Since we don't have category field in database, 
-    # we return all exams for any category filter
-    # In production, you should add category field to ExamPaper table
-    
+
+    if category_type and category_type in PAPER_CATEGORIES:
+        query = query.filter(ExamPaper.category == category_type)
+    elif category_id:
+        # Legacy callers pass category_id (1/2/3) instead of category_type.
+        if 1 <= category_id <= len(PAPER_CATEGORY_ORDER):
+            query = query.filter(
+                ExamPaper.category == PAPER_CATEGORY_ORDER[category_id - 1]
+            )
+
     exams = query.order_by(ExamPaper.created_at.desc()).offset(skip).limit(limit).all()
-    
+
     result = []
     for exam in exams:
+        effective_category = exam.category or (
+            category_type if category_type in PAPER_CATEGORIES else "unit_test"
+        )
         result.append({
             "id": exam.id,
             "title": exam.name,
-            "category_id": category_id or 1,  # Default to first category
-            "category_type": category_type or "unit_test"
+            "category_id": PAPER_CATEGORY_ORDER.index(effective_category) + 1
+            if effective_category in PAPER_CATEGORY_ORDER else (category_id or 1),
+            "category_type": effective_category,
         })
-    
+
     return result
 
 

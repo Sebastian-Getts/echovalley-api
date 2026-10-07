@@ -21,6 +21,9 @@ SOURCE 004_questions.sql;
 -- 5. 试卷表
 SOURCE 010_exam_papers.sql;
 
+-- 5.1 试卷表 - 分类字段扩展（在 010 之后执行）
+SOURCE 014_add_exam_paper_category.sql;
+
 -- 6. 试卷题目关系表
 SOURCE 011_paper_questions.sql;
 

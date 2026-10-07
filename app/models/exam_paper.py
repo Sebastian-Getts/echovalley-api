@@ -15,6 +15,7 @@ class ExamPaper(Base):
     id = Column(Integer, primary_key=True, autoincrement=True, index=True, comment="试卷ID")
     name = Column(String(100), nullable=False, comment="试卷名称")
     description = Column(Text, nullable=True, comment="试卷描述")
+    category = Column(String(32), nullable=True, index=True, comment="分类（unit_test/stage_test/mock_exam）")
     section_config = Column(JSON, nullable=False, comment="各题型配置（题数、分值）")
     time_limit = Column(Integer, default=1200, comment="时间限制（秒）")
     total_score = Column(Integer, default=100, comment="试卷总分")

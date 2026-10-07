@@ -28,3 +28,22 @@ GRADING_STATUS_IN_PROGRESS = 1    # 评分中
 GRADING_STATUS_COMPLETED = 2      # 评分完成（未发布）
 GRADING_STATUS_RELEASED = 3       # 已发布
 GRADING_STATUS_WITHDRAWN = 4      # 已撤回
+
+# Exam paper categories. These were previously hard-coded on the
+# miniprogram side; they now live on t_exam_papers.category so that the
+# admin can actually choose one and the list endpoints can filter on it.
+PAPER_CATEGORY_UNIT_TEST = "unit_test"
+PAPER_CATEGORY_STAGE_TEST = "stage_test"
+PAPER_CATEGORY_MOCK_EXAM = "mock_exam"
+
+PAPER_CATEGORIES: Final[dict] = {
+    PAPER_CATEGORY_UNIT_TEST: {"title": "单元测试", "icon": "📚"},
+    PAPER_CATEGORY_STAGE_TEST: {"title": "阶段测试", "icon": "📊"},
+    PAPER_CATEGORY_MOCK_EXAM: {"title": "综合模拟", "icon": "🎯"},
+}
+
+PAPER_CATEGORY_ORDER: Final[list] = [
+    PAPER_CATEGORY_UNIT_TEST,
+    PAPER_CATEGORY_STAGE_TEST,
+    PAPER_CATEGORY_MOCK_EXAM,
+]
