@@ -683,17 +683,35 @@ async def submit_answer(
     ).first()
 
     if answer_record:
-        # 追加到现有 answer_detail 数组
-        existing_answers = []
+        existing_answers: list[dict] = []
         if answer_record.answer_detail:
             try:
-                existing_answers = json.loads(answer_record.answer_detail)
+                parsed = json.loads(answer_record.answer_detail)
+                if isinstance(parsed, list):
+                    existing_answers = parsed
             except (json.JSONDecodeError, TypeError):
-                existing_answers = []
+                pass
 
-        # 将新答案追加到数组
+        # Idempotency dedup (P2-1):
+        # If the client retries submit_answer with the same audio_url
+        # (network timeout, double-tap, audio-end + countdown-end firing
+        # back to back), do not append a duplicate entry. Treat audio_url
+        # as the natural idempotency key per (session, question).
         if answer_data.answers:
-            existing_answers.extend(answer_data.answers)
+            existing_urls = {
+                item.get("audio_url")
+                for item in existing_answers
+                if isinstance(item, dict)
+            }
+            for new_item in answer_data.answers:
+                if not isinstance(new_item, dict):
+                    continue
+                new_url = new_item.get("audio_url")
+                if new_url and new_url in existing_urls:
+                    continue
+                existing_answers.append(new_item)
+                if new_url:
+                    existing_urls.add(new_url)
 
         answer_record.answer_detail = json.dumps(existing_answers) if existing_answers else None
     else:
