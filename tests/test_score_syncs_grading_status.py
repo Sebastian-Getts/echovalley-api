@@ -213,3 +213,32 @@ def test_exam_record_score_rejects_when_already_released(
 
     record = db_session.query(AnswerRecord).get(record_id)
     assert record.score_detail is None  # not written
+
+
+def test_withdrawn_session_promotes_back_to_in_progress_on_rescore(
+    db_session, client
+):
+    """A previously published and then withdrawn session (grading_status=4)
+    should be promoted back to 评分中 (1) when the teacher starts
+    re-scoring, so the workflow can complete → release again."""
+    from app.core.constants import GRADING_STATUS_WITHDRAWN
+    student = StudentUser(student_id="s_e3", password_hash="x", real_name="E3")
+    db_session.add(student)
+    db_session.commit()
+    db_session.refresh(student)
+
+    record_id, session_id, _, _ = _seed_exam_record(db_session, student.id)
+    session = db_session.query(PracticeSession).get(session_id)
+    session.grading_status = GRADING_STATUS_WITHDRAWN
+    db_session.commit()
+
+    response = client.put(
+        f"/api/v1/student-answers/{record_id}/score",
+        json={"score": 7, "max_score": 10},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["code"] == 200
+
+    db_session.refresh(session)
+    assert session.grading_status == 1  # back to 评分中

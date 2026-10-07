@@ -8,6 +8,7 @@ from app.repositories.answer_record_repository import AnswerRecordRepository
 from app.core.constants import (
     GRADING_STATUS_IN_PROGRESS,
     GRADING_STATUS_RELEASED,
+    GRADING_STATUS_WITHDRAWN,
 )
 from app.core.exceptions import (
     ConflictException,
@@ -122,11 +123,14 @@ class AnswerRecordService:
 
         if is_exam_session:
             current = getattr(session, "grading_status", 0) or 0
-            if current == 0:
-                session.grading_status = GRADING_STATUS_IN_PROGRESS
-            elif current == GRADING_STATUS_RELEASED:
+            if current == GRADING_STATUS_RELEASED:
                 # Defensive: should have been caught above; keep for clarity.
                 raise ConflictException("已发布，请先撤回")
+            if current in (0, GRADING_STATUS_WITHDRAWN):
+                # 0 means fresh; 4 means the teacher previously published
+                # and then withdrew, and is now re-scoring. Both transitions
+                # drop the session back into 评分中.
+                session.grading_status = GRADING_STATUS_IN_PROGRESS
             if self._all_records_scored(session.id):
                 # Don't auto-promote to completed — that needs an explicit
                 # operator action via POST /exam-grading/sessions/{id}/complete
