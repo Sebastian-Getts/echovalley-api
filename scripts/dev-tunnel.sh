@@ -4,7 +4,9 @@ set -euo pipefail
 instance_host="8.129.88.195"
 instance_user="root"
 identity_file="${HOME}/.ssh/echovalley-ecs-dev"
-control_socket="${HOME}/.ssh/echovalley-ecs-dev.sock"
+# Keep the SSH control socket out of ~/.ssh — some sandboxes refuse to
+# bind Unix sockets under the user's home directory. /tmp is fine.
+control_socket="/tmp/echovalley-dev-tunnel.sock"
 target="${instance_user}@${instance_host}"
 
 ssh_options=(
