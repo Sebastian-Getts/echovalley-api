@@ -571,3 +571,46 @@ PR 1 → PR 7 全部落地后，契约现状：
   - **永远不返回子题录音 URL**（仅教师侧可见）。
 
 **契约由 PR 7 集成测试守护**：10 个 E2E 场景覆盖 happy path + 5 个失败分支 + 3 个边界检查，0.36s 跑完。未来任何破坏契约的改动会在 CI 立即暴露。
+# 2026-10-09 实施复核
+
+生产部署现状：`guiyuantingshuo.top` 已解析至 ECS；dev/prod 数据库均完成 migration 且包含 `class_no`；两套 API systemd 服务 active、健康检查 200；公网 80/443、Let's Encrypt HTTPS、Nginx、Admin 及双环境切换均已部署。
+
+本轮完成部署链路 P0 修复、`t_students.class_no` 全链路、学生端题号/状态视觉、孤儿页面清理及双环境切换。验证：API `85 passed, 1 skipped`，admin build/type-check 通过，mini lint 0 errors。仍需：录音子页面快照恢复、MinIO 孤儿文件回收、微信合法域名配置及真机验收。已有数据库执行 migration 前必须先检查 drift 并明确 baseline。
+
+## 2026-10-09 双环境切换与使用说明
+
+### 环境映射
+
+| 层级 | 开发环境 | 正式环境 |
+|---|---|---|
+| API | `/api-dev/v1` | `/api/v1` |
+| 服务 | `127.0.0.1:8001` | `127.0.0.1:8002` |
+| 数据库 | `echovalley_dev` | `echovalley_prod` |
+| MinIO | `echovalley-dev` | `echovalley-prod` |
+
+底层继续使用双服务、双数据库和双 bucket，不允许单服务按请求参数动态切库。
+
+### 管理后台
+
+统一入口为 [https://guiyuantingshuo.top/admin/login](https://guiyuantingshuo.top/admin/login)。登录页显式选择开发或正式环境；登录后顶部显示环境标识。两套 token 与用户信息按环境隔离。开发环境测试账号为 `Erin / 1004`；正式环境使用 `admin`，密码保存在 ECS `/root/echovalley-initial-admin.txt`。
+
+### 小程序
+
+- 开发者工具和体验版默认访问开发环境；正式版默认访问正式环境。
+- 正式版使用 `erin / 1004` 登录时，会自动识别测试账号并切换到开发环境；无需隐藏手势。
+- 正式版使用普通学生账号时自动选择正式环境；退出测试账号后恢复正式默认环境。
+- token、studentId、studentDbId、用户名和登录状态均按环境隔离；测试环境在登录页和个人中心显示黄色提示。
+
+### 完成与验证
+
+- Admin 已完成运行时环境选择、凭证隔离、环境标识和线上 `/admin/` 部署；旧构建保留服务器备份。
+- 小程序已新增 `utils/environment.ts`、测试账号自动路由、环境标识和全链路认证存储隔离。
+- 为兼容微信开发者工具，TypeScript target 降为 ES2018，源码可选链已清零。
+- Admin type-check/build 通过；Mini ESLint 0 errors；开发学生及后台测试账号均实测登录 200。
+
+### 剩余验收
+
+- 微信开发者工具重新编译，验证开发工具默认开发环境、正式版测试账号自动进入开发环境、普通账号进入正式环境。
+- 真机/体验版完成答题和录音上传，确认进入开发 bucket，并能在开发后台看到答题记录。
+- 微信公众平台配置 `https://guiyuantingshuo.top` 的 request/uploadFile/downloadFile 合法域名。
+- 三个仓库当前仍有未提交改动及未推送提交，验收后统一提交并推送。

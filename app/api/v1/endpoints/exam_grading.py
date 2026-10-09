@@ -7,6 +7,7 @@ role), no student access.
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from typing import Optional
 
 from app.core.database import get_db
 from app.core.security import get_current_user
@@ -22,7 +23,7 @@ router = APIRouter()
 
 
 class CompleteRequest(BaseModel):
-    overall_feedback: str | None = Field(default=None, max_length=2000)
+    overall_feedback: Optional[str] = Field(default=None, max_length=2000)
 
 
 @router.get("/papers/{paper_id}/sessions", response_model=ApiResponse[dict])
@@ -30,12 +31,12 @@ async def list_paper_sessions(
     paper_id: int,
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
-    grading_status: int | None = Query(
+    grading_status: Optional[int] = Query(
         None,
         description="0=未评分 1=评分中 2=评分完成 3=已发布 4=已撤回",
     ),
-    class_name: str | None = Query(None),
-    keyword: str | None = Query(None),
+    class_name: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -71,7 +72,7 @@ async def get_session_detail(
 @router.post("/sessions/{session_id}/complete", response_model=ApiResponse[dict])
 async def complete_session(
     session_id: int,
-    body: CompleteRequest | None = None,
+    body: Optional[CompleteRequest] = None,
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -116,7 +117,7 @@ async def withdraw_session(
 @router.get("/papers/{paper_id}/export")
 async def export_paper_scores(
     paper_id: int,
-    class_name: str | None = Query(None, alias="class"),
+    class_name: Optional[str] = Query(None, alias="class"),
     current_username: str = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

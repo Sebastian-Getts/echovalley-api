@@ -1,7 +1,7 @@
 """
 Student repository - Data access layer for students
 """
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_
 
@@ -26,7 +26,7 @@ class StudentRepository(BaseRepository[StudentUser]):
         grade: Optional[str] = None,
         class_name: Optional[str] = None,
         search: Optional[str] = None
-    ) -> tuple[List[StudentUser], int]:
+    ) -> Tuple[List[StudentUser], int]:
         """Search students with filters"""
         query = self.db.query(StudentUser)
 
@@ -39,15 +39,14 @@ class StudentRepository(BaseRepository[StudentUser]):
                 conditions.append(StudentUser.grade == grade_map[grade])
 
         if class_name:
-            # Note: class_name is not in StudentUser model, need to handle differently
-            # For now, we'll skip this filter as the model doesn't have class_name field
-            pass
+            conditions.append(StudentUser.class_no == class_name)
 
         if search:
             # Search by name or student_id
             search_conditions = [
                 StudentUser.real_name.like(f"%{search}%"),
-                StudentUser.student_id.like(f"%{search}%")
+                StudentUser.student_id.like(f"%{search}%"),
+                StudentUser.class_no.like(f"%{search}%"),
             ]
             conditions.append(or_(*search_conditions))
 
@@ -65,4 +64,3 @@ class StudentRepository(BaseRepository[StudentUser]):
     def exists_by_student_id(self, student_id: str) -> bool:
         """Check if student_id exists"""
         return self.db.query(StudentUser).filter(StudentUser.student_id == student_id).first() is not None
-

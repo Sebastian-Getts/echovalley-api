@@ -2,7 +2,7 @@
 MiniProgram endpoints - for WeChat mini-program
 """
 import json
-from typing import List, Optional
+from typing import List, Optional, Dict
 from fastapi import APIRouter, HTTPException, status, Depends, Header, Query, UploadFile, File
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
@@ -694,7 +694,7 @@ async def submit_answer(
     ).first()
 
     if answer_record:
-        existing_answers: list[dict] = []
+        existing_answers: List[Dict] = []
         if answer_record.answer_detail:
             try:
                 parsed = json.loads(answer_record.answer_detail)

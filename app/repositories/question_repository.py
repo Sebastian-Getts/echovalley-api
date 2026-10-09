@@ -1,7 +1,7 @@
 """
 Question repository - Data access layer for questions
 """
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 
@@ -23,7 +23,7 @@ class QuestionRepository(BaseRepository[Question]):
         question_type: Optional[str] = None,
         difficulty_min: Optional[float] = None,
         difficulty_max: Optional[float] = None
-    ) -> tuple[List[Question], int]:
+    ) -> Tuple[List[Question], int]:
         """Search questions with filters"""
         query = self.db.query(Question)
 
@@ -65,4 +65,3 @@ class QuestionRepository(BaseRepository[Question]):
         items = query.order_by(Question.created_at.desc()).offset(skip).limit(limit).all()
 
         return items, total
-

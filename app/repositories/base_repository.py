@@ -1,7 +1,7 @@
 """
 Base repository class
 """
-from typing import Generic, TypeVar, Optional, List, Dict, Any
+from typing import Generic, TypeVar, Type, Optional, List, Dict, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_
 
@@ -11,7 +11,7 @@ ModelType = TypeVar("ModelType")
 class BaseRepository(Generic[ModelType]):
     """Base repository with common CRUD operations"""
 
-    def __init__(self, model: type[ModelType], db: Session):
+    def __init__(self, model: Type[ModelType], db: Session):
         self.model = model
         self.db = db
 
@@ -89,4 +89,3 @@ class BaseRepository(Generic[ModelType]):
         self.db.delete(db_obj)
         self.db.commit()
         return True
-

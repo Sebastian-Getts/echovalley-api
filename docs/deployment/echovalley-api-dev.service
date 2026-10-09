@@ -12,28 +12,26 @@ After=network.target
 
 [Service]
 Type=simple
+WorkingDirectory=/opt/echovalley/api
 User=echovalley
 Group=echovalley
-WorkingDirectory=/opt/echovalley/api
 
 # 通过 --env-file 显式指定 dev 配置；避免 systemd 默认 219 加载 shell 环境。
 Environment=APP_ENV=development
 EnvironmentFile=/etc/echovalley/api-dev.env
 
 ExecStart=/opt/echovalley/api/.venv/bin/python run.py \
-    --mode=start \
-    --host=127.0.0.1 \
-    --port=8001 \
-    --no-reload
+    --mode=start --host=127.0.0.1 --port=8001 --no-reload
 
 Restart=on-failure
 RestartSec=5
 
 # 安全加固
+PrivateTmp=true
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-PrivateTmp=true
+ReadWritePaths=/opt/echovalley/api
 
 # 日志进 journald，由 rsyslog 路由
 StandardOutput=journal

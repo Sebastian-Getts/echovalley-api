@@ -12,30 +12,28 @@ After=network.target
 
 [Service]
 Type=simple
+WorkingDirectory=/opt/echovalley/api
 User=echovalley
 Group=echovalley
-WorkingDirectory=/opt/echovalley/api
 
 Environment=APP_ENV=production
 EnvironmentFile=/etc/echovalley/api-prod.env
 
 ExecStart=/opt/echovalley/api/.venv/bin/python run.py \
-    --mode=start \
-    --host=127.0.0.1 \
-    --port=8002 \
-    --no-reload
+    --mode=start --host=127.0.0.1 --port=8002 --no-reload
 
 Restart=on-failure
 RestartSec=5
 
 # 安全加固（生产更严）
+PrivateTmp=true
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
+ReadWritePaths=/opt/echovalley/api
 
 StandardOutput=journal
 StandardError=journal

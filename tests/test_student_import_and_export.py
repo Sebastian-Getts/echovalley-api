@@ -42,7 +42,25 @@ def test_import_students_csv_creates_rows(db_session, client):
     by_no = {s.student_id: s for s in students}
     assert by_no["2024001"].real_name == "张三"
     assert by_no["2024001"].grade == 7
+    assert by_no["2024001"].class_no == "1班"
     assert by_no["2024002"].grade == 8
+    assert by_no["2024002"].class_no == "2班"
+
+
+def test_student_list_filters_and_searches_by_class(db_session, client):
+    db_session.add_all([
+        StudentUser(student_id="class-1", password_hash="x", real_name="甲", grade=7, class_no="1班"),
+        StudentUser(student_id="class-2", password_hash="x", real_name="乙", grade=7, class_no="2班"),
+    ])
+    db_session.commit()
+
+    filtered = client.get("/api/v1/students", params={"class_name": "2班"}).json()["data"]
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["student_id"] == "class-2"
+
+    searched = client.get("/api/v1/students", params={"search": "1班"}).json()["data"]
+    assert searched["total"] == 1
+    assert searched["items"][0]["class"] == "1班"
 
 
 def test_import_students_csv_reports_bad_rows_without_aborting(
@@ -109,7 +127,7 @@ def test_import_students_csv_handles_bom(db_session, client):
 
 def test_export_students_csv_returns_downloadable_file(db_session, client):
     db_session.add_all([
-        StudentUser(student_id="8001", password_hash="x", real_name="甲", grade=7),
+        StudentUser(student_id="8001", password_hash="x", real_name="甲", grade=7, class_no="1班"),
         StudentUser(student_id="8002", password_hash="x", real_name="乙", grade=8),
     ])
     db_session.commit()
@@ -122,6 +140,7 @@ def test_export_students_csv_returns_downloadable_file(db_session, client):
     assert "学号" in text
     assert "8001" in text
     assert "初一" in text
+    assert "1班" in text
 
 
 # ---------- #14 paper score export ----------------------------------------

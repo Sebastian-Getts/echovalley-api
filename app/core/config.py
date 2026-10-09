@@ -113,6 +113,7 @@ def _flatten_for_settings(raw: Dict[str, Any]) -> Dict[str, Any]:
         },
         "minio": {
             "endpoint": "MINIO_ENDPOINT",
+            "public_endpoint": "MINIO_PUBLIC_ENDPOINT",
             "access_key": "MINIO_ACCESS_KEY",
             "secret_key": "MINIO_SECRET_KEY",
             "secure": "MINIO_SECURE",
@@ -174,6 +175,9 @@ class Settings(BaseModel):
     MINIMAX_TTS_SAMPLE_RATE: int = 32000
 
     MINIO_ENDPOINT: str = "127.0.0.1:19000"
+    # Host used in URLs returned to browsers / WeChat. Keep empty for local
+    # development, where MINIO_ENDPOINT is also reachable by the client.
+    MINIO_PUBLIC_ENDPOINT: str = ""
     MINIO_ACCESS_KEY: str = ""
     MINIO_SECRET_KEY: str = ""
     MINIO_SECURE: bool = False

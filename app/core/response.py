@@ -1,7 +1,7 @@
 """
 Common response format
 """
-from typing import Optional, Any, Generic, TypeVar
+from typing import Optional, Any, Generic, TypeVar, List
 from pydantic import BaseModel
 
 T = TypeVar('T')
@@ -26,10 +26,9 @@ class ApiResponse(BaseModel, Generic[T]):
 class PaginatedResponse(BaseModel, Generic[T]):
     """Paginated response format"""
     total: int
-    items: list[T]
+    items: List[T]
 
 
 class ApiPaginatedResponse(ApiResponse[PaginatedResponse[T]], Generic[T]):
     """Paginated API response"""
     pass
-

@@ -46,7 +46,7 @@ class StudentService:
                 "student_id": student.student_id,
                 "name": student.real_name or "",
                 "grade": grade_str,
-                "class": f"{student.grade}班" if student.grade else None,
+                "class": student.class_no,
                 "created_at": student.created_at.isoformat() if student.created_at else None
             })
 
@@ -66,21 +66,12 @@ class StudentService:
         if "grade" in student_data and student_data["grade"] in grade_map:
             student_data["grade"] = grade_map[student_data["grade"]]
 
-        # Extract class number from class string (e.g., "1班" -> 1)
-        if "class" in student_data:
-            class_str = student_data.pop("class")
-            # Try to extract number from class string
-            try:
-                class_num = int(''.join(filter(str.isdigit, class_str)))
-                student_data["grade"] = class_num  # Store in grade field temporarily
-            except:
-                pass
-
         # Map field names
         mapped_data = {
             "student_id": student_data["student_id"],
             "real_name": student_data.get("name"),
             "grade": student_data.get("grade"),
+            "class_no": student_data.get("class") or student_data.get("class_name"),
             "password_hash": "default_hash"  # Default password hash for mock
         }
 
@@ -97,7 +88,7 @@ class StudentService:
             "student_id": student.student_id,
             "name": student.real_name or "",
             "grade": grade_str,
-            "class": f"{student.grade}班" if student.grade else None,
+            "class": student.class_no,
             "created_at": student.created_at.isoformat() if student.created_at else None
         }
 
@@ -121,6 +112,8 @@ class StudentService:
             mapped_data["student_id"] = student_data["student_id"]
         if "grade" in student_data:
             mapped_data["grade"] = student_data["grade"]
+        if "class" in student_data or "class_name" in student_data:
+            mapped_data["class_no"] = student_data.get("class") or student_data.get("class_name")
 
         updated_student = self.repository.update(student_id, mapped_data)
         if not updated_student:
@@ -137,7 +130,7 @@ class StudentService:
             "student_id": updated_student.student_id,
             "name": updated_student.real_name or "",
             "grade": grade_str,
-            "class": f"{updated_student.grade}班" if updated_student.grade else None,
+            "class": updated_student.class_no,
             "updated_at": updated_student.updated_at.isoformat() if updated_student.updated_at else None
         }
 
@@ -167,11 +160,7 @@ class StudentService:
             学号 / student_id   — required, unique
             姓名 / name         — required
             年级 / grade        — 初一/初二/初三 or 7/8/9
-            班级 / class        — parsed for validation only
-
-        NOTE: t_students has no class column, so the 班级 value cannot be
-        persisted yet. It is validated and reported back as a warning rather
-        than silently discarded.
+            班级 / class        — optional, persisted as class_no
 
         Returns ``{success_count, failed_count, failed_items, warnings}``.
         Rows are processed independently: a bad row does not abort the file.
@@ -259,6 +248,7 @@ class StudentService:
                     "student_id": student_id,
                     "real_name": name,
                     "grade": grade_value,
+                    "class_no": raw_class or None,
                     "password_hash": "default_hash",
                 })
             except Exception as exc:  # pragma: no cover - defensive
@@ -269,12 +259,6 @@ class StudentService:
 
             seen_in_file.add(student_id)
             success_count += 1
-
-            if raw_class:
-                warnings.append(
-                    f"第 {line_no} 行「班级={raw_class}」未保存："
-                    "当前学生表没有班级字段"
-                )
 
         return {
             "success_count": success_count,
@@ -305,13 +289,13 @@ class StudentService:
         grade_map_reverse = {7: "初一", 8: "初二", 9: "初三"}
         buffer = io.StringIO()
         writer = csv.writer(buffer)
-        writer.writerow(["学号", "姓名", "年级", "创建时间"])
+        writer.writerow(["学号", "姓名", "年级", "班级", "创建时间"])
         for student in items:
             writer.writerow([
                 student.student_id,
                 student.real_name or "",
                 grade_map_reverse.get(student.grade, "") if student.grade else "",
+                student.class_no or "",
                 student.created_at.isoformat() if student.created_at else "",
             ])
         return buffer.getvalue()
-

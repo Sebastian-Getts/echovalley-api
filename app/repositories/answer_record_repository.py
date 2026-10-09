@@ -29,7 +29,7 @@ class AnswerRecordRepository(BaseRepository[AnswerRecord]):
         mode: Optional[str] = None,
         question_type: Optional[str] = None,
         class_name: Optional[str] = None
-    ) -> tuple[List[Dict[str, Any]], int]:
+    ) -> Tuple[List[Dict[str, Any]], int]:
         """
         Search answer records with filters and join student/question data
         Returns enriched data with student and question information
@@ -66,9 +66,13 @@ class AnswerRecordRepository(BaseRepository[AnswerRecord]):
             # Search by student name or student_id
             search_conditions = [
                 StudentUser.real_name.like(f"%{search}%"),
-                StudentUser.student_id.like(f"%{search}%")
+                StudentUser.student_id.like(f"%{search}%"),
+                StudentUser.class_no.like(f"%{search}%")
             ]
             conditions.append(or_(*search_conditions))
+
+        if class_name:
+            conditions.append(StudentUser.class_no == class_name)
 
         if mode == "practice":
             conditions.append(PracticeSession.mode == 1)

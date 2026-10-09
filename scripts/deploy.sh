@@ -3,14 +3,15 @@
 #
 # Stages (each can be invoked separately):
 #   check      Probe MariaDB / MinIO / nginx / ssh — read-only.
+#   release    Upload API/Admin artifacts and install a Python 3.8 virtualenv.
 #   db         Create databases + users (idempotent).
 #   mc         Create MinIO buckets + service accounts (idempotent).
 #   env        Write /etc/echovalley/api-{dev,prod}.env (chmod 600).
 #   nginx      Install /etc/nginx/conf.d/echovalley.conf, then nginx -t and reload.
 #   systemd    Install unit files, daemon-reload, enable --now.
-#   migrate    Run schema init for dev (always) and prod (first-time only).
+#   migrate    Apply versioned SQL migrations to dev and prod.
 #   verify     systemctl status, curl /health, dump summary.
-#   all        Run check + db + mc + env + nginx + systemd + migrate + verify.
+#   all        Run check + release + db + mc + env + migrate + nginx + systemd + verify.
 #
 # Modes:
 #   (default)  dry-run. Prints every command it would execute; no writes.
@@ -61,7 +62,10 @@ MINIO_API_USER_DEV_READ="echovalley-dev-readonly"
 MINIO_API_USER_PROD_WRITE="echovalley-prod-write"
 MINIO_API_USER_PROD_READ="echovalley-prod-readonly"
 
-API_BIN="/opt/echovalley/repo/echovalley-api"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+API_SOURCE="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ADMIN_SOURCE="$(cd "${API_SOURCE}/../echovalley-admin" 2>/dev/null && pwd || true)"
+API_BIN="/opt/echovalley/api"
 API_VENV="${API_BIN}/.venv"
 
 APPLY=0
@@ -98,7 +102,7 @@ usage: $0 [--apply] [--domain D] [--ecs-host H] [--ssh-key K]
            [--ssh-user U] [--print-secrets] [--force-stage=NAME]
            [-y] [stage]
 
-stages: check | db | mc | env | nginx | systemd | migrate | verify | all
+stages: check | release | db | mc | env | nginx | systemd | migrate | verify | all
 
 default mode is dry-run (prints commands without executing). pass
 --apply to actually run the destructive parts.
@@ -116,7 +120,7 @@ while [[ $# -gt 0 ]]; do
         --force-stage=*) FORCE_STAGE="${1#*=}" ;;
         -y) OVERWRITE_CONFIG=1 ;;
         -h|--help) usage; exit 0 ;;
-        check|db|mc|env|nginx|systemd|migrate|verify|all) STAGE_TRACE+=("$1") ;;
+        check|release|db|mc|env|nginx|systemd|migrate|verify|all) STAGE_TRACE+=("$1") ;;
         *) echo "unknown arg: $1" >&2; usage; exit 1 ;;
     esac
     shift
@@ -139,6 +143,42 @@ run_ssh() {
     else
         log "  (dry-run) ssh $*"
     fi
+}
+
+# -------- release stage --------
+
+stage_release() {
+    log "== stage: release =="
+    local api_archive admin_archive
+    api_archive=$(mktemp -t echovalley-api)
+    admin_archive=$(mktemp -t echovalley-admin)
+
+    tar -C "$API_SOURCE" \
+        --exclude='.git' --exclude='.venv' --exclude='.env*' --exclude='__pycache__' \
+        --exclude='.pytest_cache' --exclude='.omc' -czf "$api_archive" .
+
+    if [[ -z "$ADMIN_SOURCE" || ! -f "$ADMIN_SOURCE/package.json" ]]; then
+        log "ERROR: admin repository not found next to API repository"
+        rm -f "$api_archive" "$admin_archive"
+        return 1
+    fi
+    if [[ ! -f "$ADMIN_SOURCE/dist/index.html" ]]; then
+        log "ERROR: admin dist missing; run npm run build in $ADMIN_SOURCE first"
+        rm -f "$api_archive" "$admin_archive"
+        return 1
+    fi
+    tar -C "$ADMIN_SOURCE/dist" -czf "$admin_archive" .
+
+    if [[ "$APPLY" -eq 1 ]]; then
+        push_file "$api_archive" /tmp/echovalley-api.tar.gz 0600
+        push_file "$admin_archive" /tmp/echovalley-admin.tar.gz 0600
+        run_ssh "install release" \
+            "set -e; id echovalley >/dev/null 2>&1 || useradd --system --home /opt/echovalley --shell /sbin/nologin echovalley; command -v python3.8 >/dev/null || { dnf module enable -y python38; dnf install -y python38 python38-pip; }; mkdir -p $API_BIN /opt/echovalley/admin-dist/admin; tar -xzf /tmp/echovalley-api.tar.gz -C $API_BIN; tar -xzf /tmp/echovalley-admin.tar.gz -C /opt/echovalley/admin-dist/admin; python3.8 -m venv --clear $API_VENV; $API_VENV/bin/python -m pip install --upgrade pip; $API_VENV/bin/python -m pip install -r $API_BIN/requirements.txt; chown -R echovalley:echovalley /opt/echovalley; rm -f /tmp/echovalley-api.tar.gz /tmp/echovalley-admin.tar.gz"
+    else
+        log "  (dry-run) would upload API source and pre-built admin dist"
+    fi
+    rm -f "$api_archive" "$admin_archive"
+    log "== release done =="
 }
 
 push_file() {
@@ -270,6 +310,8 @@ CREATE DATABASE IF NOT EXISTS \`$DB_NAME_DEV\`  DEFAULT CHARACTER SET utf8mb4;
 CREATE DATABASE IF NOT EXISTS \`$DB_NAME_PROD\` DEFAULT CHARACTER SET utf8mb4;
 CREATE USER IF NOT EXISTS '$DB_USER_DEV'@'localhost'  IDENTIFIED BY '$DB_PWD_DEV';
 CREATE USER IF NOT EXISTS '$DB_USER_PROD'@'localhost' IDENTIFIED BY '$DB_PWD_PROD';
+ALTER USER '$DB_USER_DEV'@'localhost' IDENTIFIED BY '$DB_PWD_DEV';
+ALTER USER '$DB_USER_PROD'@'localhost' IDENTIFIED BY '$DB_PWD_PROD';
 GRANT ALL ON \`$DB_NAME_DEV\`.*  TO '$DB_USER_DEV'@'localhost';
 GRANT ALL ON \`$DB_NAME_PROD\`.* TO '$DB_USER_PROD'@'localhost';
 FLUSH PRIVILEGES;
@@ -434,21 +476,26 @@ stage_env() {
     GENERATED_SECRETS+="  prod ADMIN_PASSWORD=${PROD_ADMIN_PWD}"$'\n'
 
     if [[ -z "$DB_PWD_DEV" || -z "$DB_PWD_PROD" ]]; then
-        log "ERROR: missing DB passwords — run --apply with the db stage first"
-        return 1
+        log "  DB stage credentials unavailable in this invocation; enter the existing values"
+        DB_PWD_DEV=$(read_secret "${DB_USER_DEV} password")
+        DB_PWD_PROD=$(read_secret "${DB_USER_PROD} password")
     fi
     if [[ -z "$MINIO_DEV_W_KEY" || -z "$MINIO_PROD_W_KEY" ]]; then
-        log "ERROR: missing MinIO keys — run --apply with the mc stage first"
-        return 1
+        log "  MinIO stage credentials unavailable in this invocation; enter the existing write service accounts"
+        read -rp "Development MinIO access key: " MINIO_DEV_W_KEY
+        MINIO_DEV_W_SEC=$(read_secret "Development MinIO secret key")
+        read -rp "Production MinIO access key: " MINIO_PROD_W_KEY
+        MINIO_PROD_W_SEC=$(read_secret "Production MinIO secret key")
     fi
 
     local dev_env_content prod_env_content
     dev_env_content=$(cat <<EOF
 APP_ENV=development
 
-DATABASE_URL=mysql+pymsql://${DB_USER_DEV}:${DB_PWD_DEV}@127.0.0.1:3306/${DB_NAME_DEV}?charset=utf8mb4
+DATABASE_URL=mysql+pymysql://${DB_USER_DEV}:${DB_PWD_DEV}@127.0.0.1:3306/${DB_NAME_DEV}?charset=utf8mb4
 
 MINIO_ENDPOINT=127.0.0.1:9000
+MINIO_PUBLIC_ENDPOINT=https://${DOMAIN}
 MINIO_ACCESS_KEY=${MINIO_DEV_W_KEY}
 MINIO_SECRET_KEY=${MINIO_DEV_W_SEC}
 MINIO_SECURE=False
@@ -472,9 +519,10 @@ EOF
     prod_env_content=$(cat <<EOF
 APP_ENV=production
 
-DATABASE_URL=mysql+pymsql://${DB_USER_PROD}:${DB_PWD_PROD}@127.0.0.1:3306/${DB_NAME_PROD}?charset=utf8mb4
+DATABASE_URL=mysql+pymysql://${DB_USER_PROD}:${DB_PWD_PROD}@127.0.0.1:3306/${DB_NAME_PROD}?charset=utf8mb4
 
 MINIO_ENDPOINT=127.0.0.1:9000
+MINIO_PUBLIC_ENDPOINT=https://${DOMAIN}
 MINIO_ACCESS_KEY=${MINIO_PROD_W_KEY}
 MINIO_SECRET_KEY=${MINIO_PROD_W_SEC}
 MINIO_SECURE=False
@@ -614,14 +662,9 @@ stage_migrate() {
     fi
 
     run_ssh "migrate dev" \
-        "cd $API_BIN && APP_ENV=development ./venv/bin/python run.py --mode=init --host 127.0.0.1 --port 9999 --no-mock --no-reload || true"
-
-    if [[ "$OVERWRITE_CONFIG" -eq 1 ]]; then
-        run_ssh "migrate prod" \
-            "cd $API_BIN && APP_ENV=production ./venv/bin/python run.py --mode=init --no-mock --host 127.0.0.1 --port 9998 --no-reload || true"
-    else
-        log "  prod migration skipped (default; pass -y to also run prod schema init)"
-    fi
+        "cd $API_BIN && set -a && . /etc/echovalley/api-dev.env && set +a && $API_VENV/bin/python scripts/migrate.py"
+    run_ssh "migrate prod" \
+        "cd $API_BIN && set -a && . /etc/echovalley/api-prod.env && set +a && $API_VENV/bin/python scripts/migrate.py"
 
     mark_stage migrate
     log "== migrate done =="
@@ -632,10 +675,10 @@ stage_migrate() {
 stage_verify() {
     log "== stage: verify =="
 
-    run_ssh "is-active dev" "systemctl is-active echovalley-api-dev.service || true"
-    run_ssh "is-active prod" "systemctl is-active echovalley-api-prod.service || true"
-    run_ssh "curl dev health" "curl -s -o /dev/null -w 'dev http %{http_code}\\n' http://127.0.0.1:8001/api/v1/health || true"
-    run_ssh "curl prod health" "curl -s -o /dev/null -w 'prod http %{http_code}\\n' http://127.0.0.1:8002/api/v1/health || true"
+    run_ssh "is-active dev" "systemctl is-active --quiet echovalley-api-dev.service"
+    run_ssh "is-active prod" "systemctl is-active --quiet echovalley-api-prod.service"
+    run_ssh "curl dev health" "curl --fail --silent --show-error http://127.0.0.1:8001/health >/dev/null"
+    run_ssh "curl prod health" "curl --fail --silent --show-error http://127.0.0.1:8002/health >/dev/null"
 
     log "== verify done =="
 }
@@ -645,6 +688,7 @@ stage_verify() {
 run_stage() {
     case "$1" in
         check)    stage_check ;;
+        release)  stage_release ;;
         db)       stage_db ;;
         mc)       stage_mc ;;
         env)      stage_env ;;
@@ -653,14 +697,15 @@ run_stage() {
         migrate)  stage_migrate ;;
         verify)   stage_verify ;;
         all)
-            stage_check
-            stage_db
-            stage_mc
-            stage_env
-            stage_nginx
-            stage_systemd
-            stage_migrate
-            stage_verify
+            stage_check || return
+            stage_release || return
+            stage_db || return
+            stage_mc || return
+            stage_env || return
+            stage_migrate || return
+            stage_nginx || return
+            stage_systemd || return
+            stage_verify || return
             ;;
         *) echo "unknown stage: $1" >&2; return 1 ;;
     esac

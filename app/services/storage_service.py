@@ -23,6 +23,18 @@ class StorageService:
         )
         # 指定使用的 bucket，默认 "echovalley"，可通过 config.yaml 的 minio.bucket_name 修改
         self.bucket_name = settings.MINIO_BUCKET_NAME
+        public_endpoint = settings.MINIO_PUBLIC_ENDPOINT.strip()
+        self.public_client = self.client
+        if public_endpoint and public_endpoint != settings.MINIO_ENDPOINT:
+            parsed = urlparse(public_endpoint if "://" in public_endpoint else f"https://{public_endpoint}")
+            if parsed.path not in ("", "/"):
+                raise ValueError("MINIO_PUBLIC_ENDPOINT must not contain a path")
+            self.public_client = Minio(
+                parsed.netloc or parsed.path,
+                access_key=settings.MINIO_ACCESS_KEY,
+                secret_key=settings.MINIO_SECRET_KEY,
+                secure=(parsed.scheme or "https") == "https",
+            )
         self._ensure_bucket()
 
     def _ensure_bucket(self):
@@ -75,12 +87,7 @@ class StorageService:
             )
             
             # Generate URL
-            if settings.MINIO_SECURE:
-                protocol = "https"
-            else:
-                protocol = "http"
-            
-            url = f"{protocol}://{settings.MINIO_ENDPOINT}/{self.bucket_name}/{object_name}"
+            url = f"{self._public_origin()}/{self.bucket_name}/{object_name}"
             return url
             
         except S3Error as e:
@@ -114,7 +121,7 @@ class StorageService:
             Presigned URL
         """
         try:
-            url = self.client.presigned_get_object(
+            url = self.public_client.presigned_get_object(
                 self.bucket_name,
                 object_name,
                 expires=expires
@@ -125,8 +132,14 @@ class StorageService:
 
     def get_public_base_url(self) -> str:
         """Return the base URL for public object URLs (e.g. http://localhost:9000/echovalley/)"""
+        return f"{self._public_origin()}/{self.bucket_name}/"
+
+    def _public_origin(self) -> str:
+        configured = settings.MINIO_PUBLIC_ENDPOINT.strip().rstrip("/")
+        if configured:
+            return configured if "://" in configured else f"https://{configured}"
         protocol = "https" if settings.MINIO_SECURE else "http"
-        return f"{protocol}://{settings.MINIO_ENDPOINT}/{self.bucket_name}/"
+        return f"{protocol}://{settings.MINIO_ENDPOINT}"
 
     def parse_object_from_public_url(self, url: str) -> Optional[Tuple[str, str]]:
         """
@@ -135,8 +148,13 @@ class StorageService:
         """
         if not url or not url.strip():
             return None
-        base = self.get_public_base_url()
-        if not url.startswith(base):
+        bases = [self.get_public_base_url()]
+        internal_protocol = "https" if settings.MINIO_SECURE else "http"
+        internal = f"{internal_protocol}://{settings.MINIO_ENDPOINT}/{self.bucket_name}/"
+        if internal not in bases:
+            bases.append(internal)
+        base = next((candidate for candidate in bases if url.startswith(candidate)), None)
+        if base is None:
             return None
         object_name = url[len(base):].lstrip("/")
         if not object_name:

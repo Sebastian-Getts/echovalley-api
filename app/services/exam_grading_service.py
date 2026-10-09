@@ -83,13 +83,7 @@ class ExamGradingService:
                 | (StudentUser.student_id.like(like))
             )
         if class_name:
-            # class_name format: "初一(7班)" — strip the trailing "(N班)" suffix.
-            # We store grade as a small int on the student row.
-            grade_map = {"初一": 7, "初二": 8, "初三": 9}
-            for label, num in grade_map.items():
-                if class_name.startswith(label):
-                    query = query.filter(StudentUser.grade == num)
-                    break
+            query = query.filter(StudentUser.class_no == class_name)
 
         total = query.count()
         rows = (
@@ -108,7 +102,7 @@ class ExamGradingService:
                 "student_id": student.id,
                 "student_name": student.real_name or "",
                 "student_no": student.student_id,
-                "student_class": self._format_class(student.grade),
+                "student_class": student.class_no or self._format_class(student.grade),
                 "submitted_at": (session.updated_at or session.created_at).isoformat() if (session.updated_at or session.created_at) else None,
                 "grading_status": session.grading_status or GRADING_STATUS_PENDING,
                 "section_progress": self._section_progress(session.id),

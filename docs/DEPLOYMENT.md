@@ -18,7 +18,8 @@
 ├─ Nginx（对外）
 │  ├─ /api-dev/v1/* → 127.0.0.1:8001
 │  ├─ /api/v1/*     → 127.0.0.1:8002
-│  └─ /admin/*      → 后台 dist 静态目录
+│  ├─ /admin/*      → 后台 dist 静态目录
+│  └─ /echovalley-{dev,prod}/* → 私有 MinIO 签名 URL
 └─ 客户端
    ├─ 微信小程序：envVersion=release → /api；其他 → /api-dev
    ├─ 本地管理后台：vite .env.development → /api-dev
@@ -62,16 +63,12 @@ mc mb --ignore-existing local/echovalley-prod
 
 ## 2. 后端部署
 
-### 2.1 代码与虚拟环境
+### 2.1 发布代码、依赖与后台静态文件
 
 ```bash
-# 一次性
-mkdir -p /opt/echovalley
-git clone <repo-url> /opt/echovalley/repo
-cd /opt/echovalley/repo/echovalley-api
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+cd echovalley-admin && npm run build
+cd ../echovalley-api
+./scripts/deploy.sh release --apply
 ```
 
 ### 2.2 配置文件
@@ -111,25 +108,18 @@ systemctl status echovalley-api-prod.service
 
 dev 监听 8001，prod 监听 8002。`EnvironmentFile=` 会自动把 /etc/echovalley/api-*.env 拉进进程环境。
 
-### 2.4 首次引导（仅 prod）
+### 2.4 数据库迁移（dev + prod）
 
-prod 的 `run.py --mode=start` 不会建表——因为 `settings.validate_runtime("init")` 显式拒了生产 init。
-
-首次部署 prod 数据库时手工跑：
+首次部署以及后续升级统一运行版本化 migration：
 
 ```bash
-mysql -u echovalley_prod -p echovalley_prod < sql/schemas/000_all_tables.sql
-# 加以后改的。
+./scripts/deploy.sh migrate --apply
 ```
 
-或者临时允许 init 启动一次：
-
-```bash
-# 临时把 unit 的 --mode=start 改为 init --no-mock
-# 启动、建表、停下
-# 改回 --mode=start
-# 重新启动
-```
+`scripts/migrate.py` 使用 `schema_migrations` 记录版本和校验和。正式环境不再运行
+`run.py --mode=init`。如果接管已有数据库，先核对线上字段，再由运维明确运行类似
+`scripts/migrate.py --baseline-through 014_add_exam_paper_category.sql`；该命令只 baseline
+指定版本及其之前的迁移，之后的新迁移仍会正常执行，不可自动猜测版本。
 
 建表后，`app/main.py` 启动钩里的 schema drift 检查会报告 `mode=init` 与 prod 的
 桶名做向后兼容（检查后立即跳过 startup_log，无报错）。

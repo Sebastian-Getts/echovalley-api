@@ -1,7 +1,7 @@
 """
 Student Answer schemas
 """
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime
 from enum import Enum
 from pydantic import BaseModel
@@ -67,7 +67,6 @@ class StudentAnswerResponse(StudentAnswerBase):
 class StudentAnswerListResponse(BaseModel):
     """Schema for listing student answers with pagination"""
     total: int
-    items: list[StudentAnswerResponse]
-
+    items: List[StudentAnswerResponse]
 
 
