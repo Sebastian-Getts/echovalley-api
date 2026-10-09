@@ -592,7 +592,7 @@ PR 1 → PR 7 全部落地后，契约现状：
 
 ### 管理后台
 
-统一入口为 [https://guiyuantingshuo.top/admin/login](https://guiyuantingshuo.top/admin/login)。登录页显式选择开发或正式环境；登录后顶部显示环境标识。两套 token 与用户信息按环境隔离。开发环境测试账号为 `Erin / 1004`；正式环境使用 `admin`，密码保存在 ECS `/root/echovalley-initial-admin.txt`。
+统一入口为 [https://guiyuantingshuo.top/admin/login](https://guiyuantingshuo.top/admin/login)。登录页不向普通用户展示环境开关：保留账号 `Erin` 自动进入开发环境，其他后台账号自动进入正式环境；登录后顶部显示环境标识。两套 token 与用户信息按环境隔离。开发环境测试账号为 `Erin / 1004`；正式环境使用 `admin`，密码保存在 ECS `/root/echovalley-initial-admin.txt`。
 
 ### 小程序
 
@@ -603,7 +603,8 @@ PR 1 → PR 7 全部落地后，契约现状：
 
 ### 完成与验证
 
-- Admin 已完成运行时环境选择、凭证隔离、环境标识和线上 `/admin/` 部署；旧构建保留服务器备份。
+- Admin 已完成按账号自动选择环境、凭证隔离、环境标识和线上 `/admin/` 部署；公开登录页不显示环境选项，旧构建保留服务器备份。
+- 修复开发后台登录后 FastAPI 尾斜杠重定向从 `/api-dev` 泄漏到 `/api`、导致 dev token 被正式 API 拒绝并闪退的问题；Nginx 会将该重定向保持在 `/api-dev`。
 - 小程序已新增 `utils/environment.ts`、测试账号自动路由、环境标识和全链路认证存储隔离。
 - 为兼容微信开发者工具，TypeScript target 降为 ES2018，源码可选链已清零。
 - Admin type-check/build 通过；Mini ESLint 0 errors；开发学生及后台测试账号均实测登录 200。
